@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/jacobcorbett/myaberdeen-cli/security/advisories/new
+    about: Report vulnerabilities or possible exposure of private data here. Never include a live secret.
+  - name: Security policy and alternative contact
+    url: https://github.com/jacobcorbett/myaberdeen-cli/blob/main/SECURITY.md
+    about: Use the private email route if the reporting form is unavailable.

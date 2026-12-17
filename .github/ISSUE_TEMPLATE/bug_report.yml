@@ -1,0 +1,68 @@
+name: Bug report
+description: Report a reproducible problem with installation, a command or the local archive.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** Use fictional examples throughout, including the title.
+        For a vulnerability or possible data exposure, stop here and follow the
+        [private reporting instructions](https://github.com/jacobcorbett/myaberdeen-cli/blob/main/SECURITY.md).
+        Never attach a browser profile, archive, raw log, network capture or screenshot of real data.
+  - type: input
+    id: version
+    attributes:
+      label: CLI version
+      description: Run `myab version`. If it cannot start, give the release tag or source revision if known.
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation method
+      options:
+        - Portable release
+        - Source checkout
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and architecture
+      description: Include the OS version and CPU architecture. For a source install, add the output of `node --version`.
+      placeholder: Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps and redacted command
+      description: Give the shortest steps that reproduce the problem. Replace paths, course codes, IDs and search terms with fictional values.
+      placeholder: |
+        1. Start with a local archive for one fictional course.
+        2. Run myab brief --course EX1000.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should the command have done?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour and redacted error
+      description: Describe the result. Include only the relevant sanitised error and exit code, if available.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed all credentials, cookies, tokens, headers, private URLs, paths, personal identifiers and real course data from the title and report.
+          required: true
+        - label: This is a public bug report. I will use the private security route for vulnerabilities or exposed data.
+          required: true
