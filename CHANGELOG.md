@@ -32,6 +32,13 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 - Sync and download progress goes to interactive standard error. Redirected output stays plain and `NO_COLOR` disables terminal colours.
 - New portable builds include the local demo assets. Use source until a compatible release ships. The published v0.7.0 still bundles Node 26.13.1.
 
+## [0.8.0](https://github.com/jacobcorbett/myaberdeen-cli/compare/v0.7.0...v0.8.0) (2026-12-17)
+
+
+### Features
+
+* add an offline lecture demo and improve CLI help and onboarding ([#13](https://github.com/jacobcorbett/myaberdeen-cli/issues/13)) ([e7f52ba](https://github.com/jacobcorbett/myaberdeen-cli/commit/e7f52ba1c4f9cd58dc8506541559a099cbe05b18))
+
 ## [0.7.0](https://github.com/jacobcorbett/myaberdeen-cli/compare/v0.6.0...v0.7.0) (2026-11-18)
 
 
