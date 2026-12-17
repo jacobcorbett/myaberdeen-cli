@@ -16,6 +16,19 @@ Each script first checks the Node version against the supported runtime policy a
 
 Dependabot checks npm dependencies and pinned GitHub Actions weekly, grouping minor and patch updates.
 
+## Repository checks
+
+In a Git checkout, use Python 3.10 or later for the same repository checks as the security job. Run `python3 scripts/repo_starter.py check .` after staging new files. This project keeps the check command from Repo Starter and also checks tracked files against the repository's `.gitignore` rules. Keep the [feature map](feature-map.json) linked to tracked source files, tests and guides. The path checks cannot identify private content inside an ordinary file. Inspect the staged diff too.
+
+Prefer clear names and tests. Put explanations in documentation. The [Repo Starter](../scripts/comment-check/check.py) check rejects new comments in tracked `.js`, `.mjs`, `.cjs` and `.py` files. Existing comments, shebangs and Python docstrings are allowed. Stage new files before checking against the PR base.
+
+```sh
+npm ci --prefix scripts/comment-check --ignore-scripts
+python3 scripts/comment-check/check.py --base origin/main
+```
+
+For a required directive or licence, add its exact text including delimiters to `.comment-exceptions.json` at the repository root, for example `{"scripts/example.py":["# noqa: F401"]}`. Review exceptions alongside the code.
+
 ## Build portable downloads yourself
 
 From a source checkout with the supported Node version installed:

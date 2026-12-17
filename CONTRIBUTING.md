@@ -48,6 +48,8 @@ git diff --check
 
 `npm run check` runs the syntax check, ESLint and the test suite. Use `npm run lint` to run ESLint alone and `npm run coverage` to see test coverage for `src/`.
 
+Before opening a PR, run the [repository checks](docs/development.md#repository-checks) with Python 3.10 or newer.
+
 For packaging or launcher changes, also build and test an extracted portable package:
 
 ```sh
