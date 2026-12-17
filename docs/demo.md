@@ -1,87 +1,77 @@
-# Demo and artwork
+# Find a lecture moment and keep the files
 
-[← Back to the README](../README.md)
+[README](../README.md) · [Still image](media/terminal-demo.png) · [15-second MP4](media/terminal-demo.mp4) · [Looping GIF](media/terminal-demo.gif)
 
-[Watch the MP4](media/terminal-demo.mp4) · [Animated GIF](media/terminal-demo.gif) · [Static preview](media/terminal-demo.png)
+This page covers the whole silent demo without motion. The course **CS1000_27 — Example Computing**, its lecture and both files are fictional.
 
-## What the demo shows
+<picture>
+  <source media="(max-width: 600px)" srcset="media/terminal-mobile.svg">
+  <img width="100%" src="media/terminal-demo.png" alt="The search for byte finds the English caption “Eight bits form a byte, giving 256 possible combinations.” at 12 seconds.">
+</picture>
 
-This 30-second, silent demo uses actual CLI output from a synthetic archive. It begins **after** the normal login, course selection and scoped refresh; it does not demonstrate live sign-in, network performance or a real university account. Every course, recording and transcript is fictional. Synthetic recording links are placeholders, not playable university recordings.
+**Use [current source](installation.md#install-from-source-and-sign-in) until a new portable release ships.** The published v0.7.0 bundles Node 26.13.1, below the 26.15.0 minimum, and lacks both `demo` and the text search shown here.
 
-The commands run against a temporary local SQLite archive. Nothing reads your existing configuration, Chrome profile, archive or Obsidian vault. No network calls or browser sessions are needed. The archive and generated vault are removed after capture.
+After `npm ci`, run `node src/cli.js demo` or use `myab demo` if linked. A portable build made from this revision also supports `./myab demo` or `.\myab.cmd demo`. The tour runs entirely in memory without signing in. It shows the same lecture search alongside a course brief and recent changes. The video also shows a simulated refresh and the resulting folders.
 
-The first two scenes pipe JSON through `jq` for readability. Install `jq` if you want to copy those exact pipelines; the CLI itself does not require it. Run the command before `| jq` to see the full JSON response.
-
-## Read your local archive
-
-After login, setup and a scoped refresh. No browser needed here.
-
-```sh
-myab brief --active --json | jq '.courses[] | {code, name, stale}'
-```
-
-```json
-{
-  "code": "CS1000_27",
-  "name": "Example Computing",
-  "stale": false
-}
-```
-
-## Find a moment in a lecture
-
-Search the captions already saved in your archive.
+## 0–5 seconds · Find “byte” in saved captions
 
 ```sh
-myab recordings --course CS1000_27 --search "byte" |
-  jq '.[] | {title, matches: [.matches[] | {start, text}]}'
+myab recordings --course CS1000_27 --search byte --format text
 ```
 
-```json
-{
-  "title": "How computers represent information",
-  "matches": [
-    {
-      "start": 12,
-      "text": "Eight bits form a byte, giving 256 possible combinations."
-    }
-  ]
-}
-```
-
-## Read the transcript offline
-
-Caption timestamps stay attached to the text.
-
-```sh
-myab transcript --course CS1000_27 \
-  --id 11111111-1111-1111-1111-111111111111
-```
+The search finds one lecture. The match is 12 seconds in. These lines come from the text output, with recording details omitted between them.
 
 ```text
-[00:00:00.000] Welcome. Today we will look at binary representation.
-[00:00:05.000] A bit can hold one of two values: zero or one.
-[00:00:12.000] Eight bits form a byte, giving 256 possible combinations.
-[00:00:20.000] We can use those patterns to represent numbers and text.
+CS1000_27  How computers represent information
+  [00:00:12.000] English  Eight bits form a byte, giving 256 possible combinations.
 ```
 
-## Obsidian export preview
+Search reads the local archive. For your own course, use its code and [archive the available captions](panopto.md) first. Automatic captions can contain errors.
 
-![Generated course index using synthetic data](media/obsidian-export.png)
+## 5–10 seconds · Get two new files
 
-The preview renders section labels and counts from an actual generated `Index.md`. It is an illustration of the Markdown export, not a screenshot of Obsidian. Machine-specific paths and internal metadata are omitted from the image. The full synthetic index and transcript are inspectable in [demo.json](media/demo.json); the `/demo` paths there are placeholders.
+```sh
+myab refresh --course CS1000_27
+```
 
-## Regenerate the media
+**A normal refresh contacts Blackboard and writes private exports.** [Choose a private folder](authentication.md#protect-your-archive) before using your own courses. For this capture a local simulation supplies the course listing and file contents. The CLI writes `Binary lab.md` and `Bit patterns.csv` to disk. Two fields from its JSON output appear on screen.
 
-From a **source checkout** with its npm dependencies installed, use Node 26.15.0 or newer within Node 26, Python 3 with Pillow 13, `jq` and FFmpeg with `libx264`:
+```text
+"downloaded": 2,
+"status": "completed",
+```
+
+The tick marks identify the new files on disk. The timing is for readability and says nothing about download speed.
+
+## 10–15 seconds · Open the archive offline
+
+The last shot shows selected paths under the download directory. The ellipsis stands for the recording ID.
+
+```text
+2026-27/CS1000_27/
+    Binary lab.md
+    Bit patterns.csv
+    _course-data/course.json
+    recordings/…/README.md
+```
+
+Open the lab in a text editor or the CSV in a spreadsheet. The recording’s Markdown file includes the same timestamp and caption as the search result. You can read it offline. Playing a real linked lecture may require sign-in.
+
+## How the capture works
+
+[The fixture](https://github.com/jacobcorbett/myaberdeen-cli/blob/main/scripts/readme-fixture.mjs) creates a temporary SQLite archive with one saved recording. It runs the source CLI, compares the search with `myab demo` and substitutes in-memory responses for the browser session in the refresh process. It checks both file contents and runs `verify-files`. No Chrome, live account, existing configuration or network service is needed. The fixture removes its temporary workspace on exit.
+
+[demo.json](media/demo.json) contains the captured command output, relative paths and generated Markdown excerpts. The exporter builds a placeholder recording link from a fictional ID. The fixture never follows it. [The renderer](https://github.com/jacobcorbett/myaberdeen-cli/blob/main/scripts/render-readme.py) wraps selected lines, colours the match and lays out the file list and transcript. The waveform is decorative. No lecture audio or screen recording was used.
+
+## Rebuild the media
+
+Use a source checkout with the Node version in [`.node-version`](../.node-version) and dependencies installed with `npm ci`. For rendering only, use Python 3 with Pillow 13 and FFmpeg with `libx264`. Run from the repository root with your Python environment active.
 
 ```sh
 node scripts/readme-fixture.mjs
-python3 scripts/render-readme.py
+python scripts/render-readme.py
 ```
 
-Pillow is an authoring dependency only; install it in your own Python environment if needed. No production dependency or normal CLI installation needs these media tools. The renderer uses local Arial/Menlo fonts on macOS, or on Linux Liberation Sans (Arial-compatible metrics) with DejaVu Sans Mono, falling back to DejaVu Sans. Set `MYAB_MEDIA_FONT` and `MYAB_MEDIA_MONO` to font files on other systems. Different font versions can change pixels; CLI output and scene timings remain reproducible.
+The checked-in render used Python 3.13, Pillow 13.0.0, FFmpeg 9.0.2, Segoe UI Bold and Consolas on Windows. Set `MYAB_FFMPEG` to an executable path if FFmpeg is outside your PATH. The renderer also looks for Arial Bold and Menlo on macOS or DejaVu Sans Bold and DejaVu Sans Mono on Linux. Override the heading and terminal font files with `MYAB_MEDIA_FONT` and `MYAB_MEDIA_MONO`. Fonts and encoder builds can change the pixels or compressed bytes.
 
-The renderer creates the banner, the export preview, a terminal poster, a 30-second H.264 MP4 and a looping GIF. It uses temporary frame files, cleans them up and leaves no servers or browser processes. All artwork is original geometric artwork generated by the script, with no university logo, stock photography or external image service. Project artwork and synthetic examples use the repository's MIT licence.
-
-The README uses a still poster linked to the MP4 so it does not autoplay. The GIF is an optional animated alternative. The text walkthrough above provides the same commands and output without motion or video.
+The renderer writes only the 1280 × 560 poster, GIF and H.264 MP4. Each scene lasts five seconds. For reduced motion, use the still and this walkthrough. The README uses a [compact static excerpt](media/terminal-mobile.svg) on narrow screens, the poster for reduced motion and the GIF on wider screens when motion is allowed. The SVG is maintained separately from the renderer.

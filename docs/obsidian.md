@@ -1,26 +1,50 @@
-# Exports and Obsidian
+# Optional Obsidian export
 
-[← Back to the README](../README.md)
+[README](../README.md) · [Archive walkthrough](demo.md)
 
-## Exports and Obsidian
+You can read downloaded files and Markdown transcripts in any editor. To regenerate local exports from your existing archive, run `myab export --active`. This needs no vault. It updates the selected course directories and preserves other entries in the main index. The `_course-data` directory includes JSON records, visibility and change metadata, and a separate `freshness.json` with section outcomes and observation times.
 
-Obsidian is optional. There is no default vault path, and ordinary archive, download and export commands do not require a vault. To enable integration, provide your own vault containing a `Uni` directory, either during guided `myab setup`, through `vaultRoot` in your local config, or through `MYAB_VAULT`. For example:
+## Choose a vault only if you want course notes
+
+Use a private vault with a `Uni` directory inside it. There is no default location. To keep your existing course selection, set `vaultRoot` in the configuration file shown by `myab paths`, or set `MYAB_VAULT` to the vault root. The environment variable takes precedence.
+
+To configure the vault while selecting courses after sign-in, pass `--vault` explicitly. Replace the example values and repeat `--course` for **every** course you want in `--active`. Setup replaces the current selection.
 
 ```sh
 myab setup --course YOUR_COURSE_ID --vault "/path/to/your/vault"
 ```
 
-The `--course` selection replaces your current profile; include every course you want in `--active`, or use guided setup. `merge-vault` refuses to run without an explicit, available vault. `repair` skips vault indexing when no vault is configured. Users upgrading from older versions who relied on the implicit vault path must configure it explicitly.
+Guided setup in the current source asks for courses only. Omitting `--vault` preserves any existing vault setting. Without a configured vault, `merge-vault` refuses to run and `repair` skips vault indexing.
+
+## Preview the merge
 
 ```sh
-myab export --active
-myab merge-vault --active --dry-run
-myab merge-vault --active --keep-duplicates
-myab merge-vault --active
+myab merge-vault --active --keep-duplicates --dry-run
 ```
 
-Selections apply to generated notes, export datasets and duplicate removals. Merge previews list the intended course directories, generated files and hash-identical duplicate removals. Same-course curated copies are preferred. Course directories include academic-year identity; explicit mappings can be supplied using `courseDirectories`, keyed by Blackboard course ID and relative to the vault's `Uni` directory. Conflicting existing course ownership is rejected.
+Check the course directories, generated note names and proposed removals. Keep personal notes in separate files. The exporter owns the generated files in each course’s `MyAberdeen` directory and can overwrite them.
 
-Generated files live in each course's `MyAberdeen` directory. Imported HTML is decoded once and emitted as escaped text, including Markdown image syntax, so message/announcement text cannot become active markup in vault section notes. Recording transcript exports retain their existing formatting. Keep personal notes in separate files; generated section files are owned by the exporter. Arbitrary personal Markdown elsewhere is preserved. Byte-identical raw duplicates may be removed during merge; `--keep-duplicates` retains them. An unselected course's raw files are not removed.
+If the preview looks right, run the same selection without `--dry-run`.
 
-Exports keep ordinary dataset shapes and add `_archive` visibility/change metadata. `freshness.json` contains per-record observation dates and section outcomes separately, so polling timestamps do not rewrite unchanged content bodies. Scoped exports update only selected course directories and preserve other entries in the main index.
+```sh
+myab merge-vault --active --keep-duplicates
+```
+
+The merge indexes non-Markdown files under `Uni` and updates notes and exports for the selected courses. It can link records to identical copies in your vault. **Keep `--keep-duplicates` to retain the raw downloads.** Without it, a merge may remove byte-identical raw copies. Preview again with the exact flags you intend to use before allowing removals.
+
+Course folders normally include the academic year. For existing layouts, `courseDirectories` maps Blackboard course IDs to directories relative to `Uni`. Conflicting ownership is rejected.
+
+## What the index contains
+
+This is an excerpt from `MyAberdeen/Index.md` generated in an empty temporary vault for the [fictional course](media/demo.json). The links point to neighbouring notes in the generated folder.
+
+```markdown
+## Offline sections
+
+- [Content](Content.md) — 2 records
+- [Files](Files.md) — 2 records
+- [Recordings](Recordings.md) — 1 Panopto recording
+- [Announcements](Announcements.md) — 0 announcements
+```
+
+Imported HTML in section notes is decoded once and escaped as text, including Markdown image syntax. Recording transcripts retain their own formatting. The index can include local paths, and the notes can include grades, messages and assessment reviews. Keep the vault and raw archive private.

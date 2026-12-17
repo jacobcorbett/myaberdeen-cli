@@ -2,31 +2,58 @@
 
 [← Back to the README](../README.md)
 
-## Panopto recordings (v0.3.0)
+## Sign in and refresh one course
 
-Panopto uses the same private Chrome profile and the normal MyAberdeen sign-in flow. No OAuth API client or university administrator access is needed. `panopto-login` opens the browser for user-owned sign-in/MFA; ordinary reads run headlessly. Authentication expiry exits with code 2, not an empty catalogue.
+Panopto is optional. It uses the [dedicated Chrome profile](authentication.md) and normal university sign-in, with no OAuth client or administrator access. Replace `CODE` with the exact course ID or code. Before checking Blackboard for course links, [choose private storage](authentication.md#protect-your-archive). A metadata check also writes exports that can include grades and messages.
 
 ```sh
+myab check --course CODE
 myab panopto-login
-myab panopto-sync --active --dry-run
-myab panopto-sync --course CS4028_27
-myab check --active --panopto
-myab recordings --course CS4028_27
-myab recordings --course CS4028_27 --search "access control"
-myab recording --course CS4028_27 --id <recording-uuid>
-myab transcript --course CS4028_27 --id <recording-uuid> --format srt
-myab panopto-download --course CS4028_27 --id <recording-uuid> --dry-run
-myab panopto-download --course CS4028_27 --id <recording-uuid>
+myab panopto-sync --course CODE --dry-run
+myab panopto-sync --course CODE
 ```
 
-`panopto-sync` reads the selected courses from the local Blackboard archive. Run a scoped `check` first to discover newly posted links, or use `check --panopto` to do both. It handles ordinary viewer/embed links and Blackboard Panopto LTI deep links, following their normal launch to resolve the viewer ID. Search supplements those links and only accepts matching course codes **and academic years**. It never downloads recordings from unrelated search results.
+Complete any sign-in and MFA in Chrome yourself. Subsequent reads normally run headlessly. The sync preview shows the local course selection without contacting Panopto. The full sync archives recording details and captions. For later refreshes, `myab check --course CODE --panopto` checks both services. Use `--active` in place of `--course CODE` to check your configured courses.
 
-Student access to an individual recording does not necessarily include access to its folder. Results report `discovery.coverage`: `course-links-and-search` means accessible linked/searchable recordings, **not a guaranteed complete folder inventory**. These runs retain previously archived recordings without marking unseen ones removed. A known folder can be selected with `--folder <uuid>` for one course, or mapped in local `config.json` under `panoptoFolders`, keyed by exact Blackboard course ID or course code, with an array of folder UUIDs. Folder reads paginate and traverse exposed subfolders. If no folder can be listed, or a folder read fails, course search supplements discovery while failures remain visible as partial results. Only a complete successful traversal of the known linked/configured folders can mark recordings historical. An explicit `--folder` scan retains other archived recordings as current and reports `folderInventoryComplete: false`. Access denial and partial traversal preserve the previous archive. No account-wide folder crawl is performed.
+Use `--limit-recordings N` to cap recording attempts across the selection, including failures. Exit 2 means sign-in is required. Exit 3 indicates partial results or deferred recordings. Inspect the errors and repeat `panopto-sync` after resolving the issue or raising the limit. Blackboard's `--resume` does not resume a Panopto sync.
 
-The archive includes recording title, description, date, duration, owner, folder information when exposed, viewing progress, all exposed caption languages and timed segments, AI-generated chapters/key points/summary, and contents timing. AI summaries and automatic captions are labelled as such and may contain errors. `recording` lists language IDs; select one with `transcript --language <id>`. Formats: `text` (default), `json`, `srt`, `vtt`. Search returns timestamped matches with playback links. Offline commands do not open Chrome.
+## Read and search offline
+
+```sh
+myab recordings --course CODE --format text
+myab recordings --course CODE --search "access control" --format text
+myab recording --course CODE --id UUID
+myab transcript --course CODE --id UUID --format srt
+```
+
+Replace `UUID` with a recording ID from the listing. Search matches titles, descriptions, AI summaries and captions. Text output shows timestamps for caption matches. Omit `--format text` for JSON with playback links. Text search output requires [current source or a portable build made from it](installation.md). The published v0.7.0 predates this option and the current Node minimum.
+
+Inspect `recording` for language IDs, then add `--language ID` to the transcript command. Transcript formats are `text` (default), `json`, `srt` and `vtt`. These commands read the local archive without opening Chrome.
+
+The archive includes titles, descriptions, dates, durations, owners, visible folder information, viewing progress, available caption languages and timed segments, contents markers and any AI-generated chapters, key points and summaries. Check automatic captions and generated summaries against the original recording before relying on them.
+
+## Interpret discovery results
+
+A student may be able to watch a recording without permission to list its folder. **An empty result does not establish that a course has no recordings.** Inspect each course in the sync result's `discovery` array.
+
+- `coverage: course-links-and-search` covers accessible viewer, embed and Panopto LTI links plus course search. Search checks both course code and academic year. Unseen recordings stay in the archive.
+- `coverage: folders` means at least one folder was listed. The CLI follows exposed subfolders and paginates the results. If any folder read fails, search supplements discovery and the run remains partial.
+- Check `folderInventoryComplete` alongside the run status. Only a successful complete traversal of known linked or configured folders can mark unseen recordings historical. A partial or limited run preserves previous transcripts for recordings it could not refresh.
+
+Use `myab panopto-sync --course CODE --folder UUID` to add a known folder for one invocation and one course. This keeps other archived recordings current and reports `folderInventoryComplete: false`. To save a mapping, set `panoptoFolders` in local configuration to an object keyed by exact Blackboard course ID or code, with an array of folder UUIDs for each course. Discovery stays within the selected courses and their accessible sources.
+
+## Exports and freshness
 
 Exports include `_course-data/recordings.json` and `recordings/<uuid>/` containing JSON, a linked Markdown transcript, and text/SRT/WebVTT files. `merge-vault` previews and generates a Recordings.md index linking to the offline transcripts. `brief` reports recording data and separate Panopto section freshness; `changes` includes recording changes. The schema upgrade makes a private SQLite backup first. Refresh failures retain old transcripts; earlier media versions are kept. Cookies, user-account identifiers from player responses, and expiring/signed media URLs are not saved in the recording archive.
 
-Video downloads are explicit and use Panopto's permitted podcast-download endpoint. A link being exposed is not a guarantee the server will allow the download. Disabled/denied downloads fail without falling back to player streams. The default maximum is 2 GiB; override with `--max-bytes N`. Downloads stream to a temporary file, enforce the byte limit, reject login/error HTML, verify the transfer length when provided, compute SHA-256, and catalogue the completed MP4. Partial files are removed on failure. `verify-files` includes downloaded recordings. Audio-only downloads, uploading/editing, quizzes, discussion/notes writes and restoration of archived recordings are not supported.
+## Download one permitted video
 
-Use `--limit-recordings N` for a bounded metadata/transcript check. It caps attempted recording reads across the selected courses, including failures; limited runs exit 3. Repeat `panopto-sync` to refresh, rather than using Blackboard's `--resume`. `--panopto` on check/sync/refresh does not enable media downloads. Ordinary Blackboard refreshes remain unchanged unless `--panopto` is supplied.
+Neither `--panopto` nor Blackboard's `--include-videos` downloads Panopto media. Select one course and one current archived recording. Preview permission with a live request, then omit `--dry-run` only when you want the MP4.
+
+```sh
+myab panopto-download --course CODE --id UUID --dry-run
+myab panopto-download --course CODE --id UUID
+myab verify-files --course CODE
+```
+
+Video downloads are explicit and use Panopto's permitted podcast-download endpoint. A link being exposed is not a guarantee the server will allow the download. Disabled/denied downloads fail without falling back to player streams. The default maximum is 2 GiB; override with `--max-bytes N`. Downloads stream to a temporary file, enforce the byte limit, reject login/error HTML, verify the transfer length when provided, compute SHA-256, and catalogue the completed MP4. Partial files are removed on failure. `verify-files` includes downloaded recordings. Audio-only downloads, uploading/editing, quizzes, discussion/notes writes and restoration of archived recordings are not supported.

@@ -143,8 +143,8 @@ test('download directory and Chrome settings persist with environment override p
 
 test('guided setup retries invalid input without losing choices and accepts quoted paths', async t => {
   const { root } = fixture(t); const vault = path.join(root, 'vault space'); fs.mkdirSync(path.join(vault, 'Uni'), { recursive: true });
-  const config = getConfig({ MYAB_STATE_DIR: root }); const answers = ['bad', '1,', '/missing-vault', `"${vault}"`]; const lines = [];
-  await setup(config, [{ id: 'c', courseId: 'CS1000_27', effectiveAvailability: { available: false } }], {}, { ask: async () => answers.shift(), log: s => lines.push(s) });
+  const config = getConfig({ MYAB_STATE_DIR: root }); const answers = ['bad', '1,']; const lines = [];
+  await setup(config, [{ id: 'c', courseId: 'CS1000_27', effectiveAvailability: { available: false } }], { vault: `"${vault}"` }, { ask: async () => answers.shift(), log: s => lines.push(s) });
   const saved = JSON.parse(fs.readFileSync(config.configPath)); assert.deepEqual(saved.profiles.current, ['c']); assert.equal(saved.vaultRoot, vault);
   assert.ok(lines.some(s => s.includes('[unavailable]')));
   assert.equal(normaliseInputPath(vault.replace(/ /g, '\\ '), 'darwin'), vault);

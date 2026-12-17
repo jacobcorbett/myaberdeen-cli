@@ -40,9 +40,9 @@ export async function syncPanopto({ session, database, config, courses, limitRec
   client ||= new PanoptoClient(session, { signal });
   try {
     if (ownClient) await client.open();
-    for (const course of courses) {
+    for (const [index, course] of courses.entries()) {
       throwIfAborted(signal);
-      onProgress(`Panopto: ${course.course_code} — ${course.name}`);
+      onProgress(`Panopto ${index + 1}/${courses.length} · ${course.course_code} · Finding recordings`);
       let complete = true;
       const report = error => { complete = false; const message = safeMessage(error); result.errors.push({ courseId: course.id, error: message }); database.recordSyncError(runId, course.id, 'panopto', new Error(message)); };
       if (course.available === 0) {
@@ -83,6 +83,7 @@ export async function syncPanopto({ session, database, config, courses, limitRec
           try {
             const viewerId = sources.launches[id] ? await client.launchLti(sources.launches[id], course.id) : id;
             if (processed.has(viewerId)) { attempts--; continue; }
+            onProgress(`Recording ${attempts} · Checking metadata and captions`);
             const { record } = await client.recording(viewerId);
             processed.add(viewerId);
             storeRecording(database, course.id, record); result.recordings++;
@@ -97,7 +98,9 @@ export async function syncPanopto({ session, database, config, courses, limitRec
       database.finishSection(runId, course.id, coverage?.folderInventoryComplete ? 'panopto' : 'panopto-linked', status); database.courseResult(runId, course.id, status); result.courses++;
     }
     result.status = result.errors.length ? 'partial' : result.deferred ? 'limited' : 'completed';
-    database.finishRun(runId, result.status, result.courses); return result;
+    database.finishRun(runId, result.status, result.courses);
+    onProgress(`Panopto ${result.status} · ${result.recordings} archived · ${result.deferred} deferred`);
+    return result;
   } catch (error) {
     database.finishRun(runId, signal?.aborted ? 'interrupted' : error instanceof AuthenticationRequiredError ? 'authentication-required' : 'failed', result.courses, safeMessage(error)); throw error;
   } finally { if (ownClient) await client.close(); }

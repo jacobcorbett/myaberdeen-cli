@@ -2,9 +2,52 @@
 
 [← Back to the README](../README.md)
 
+These examples apply to the [current source and portable builds made from it](installation.md). **Use source until the next portable release.** The published v0.7.0 bundles Node 26.13.1, below the 26.15.0 minimum, and lacks the demo, command-specific help, completion and `--format text` for `brief`, `status`, `changes` and `recordings`.
+
+## Try the CLI offline
+
+Run `myab demo` before signing in or configuring anything. It uses an in-memory example course, CS1000_27 (Example Computing), and never reads your settings or archive, starts Chrome or connects to the network. Press Enter to move from course files to a timestamped lecture search and then to changes. Enter `q` to finish early. With redirected input or output, the tour prints all three examples without prompting. With a portable build from this revision, use `./myab demo` or `.\myab.cmd demo`.
+
+Run `myab help` to browse commands by task. Use `myab recordings --help` or `myab help recordings` for command-specific options and an example. Help, completion scripts and the demo work even if the configuration is broken.
+
+## Read the archive in a terminal
+
+After [choosing private storage and setting up your courses](installation.md#sign-in-and-course-selection), try these commands on your archive. The lecture example needs archived Panopto captions and uses a synthetic course code.
+
+```sh
+myab brief --active --format text
+myab status --active --format text
+myab changes --active --since 0 --limit 10 --format text
+myab recordings --course CS1000_27 --search byte --format text
+```
+
+- `brief` and `status` show the same summary. It counts distinct local file paths and shows up to three attachment titles per course. Several attachments may share one file. It also shows recording counts, stale and inaccessible sections, and counts by kind for each course’s latest 20 change events. These counts can include several changes to one item. Use `changes` for details and a caller-specific next cursor.
+- Recording results include the course, title, duration, languages, visibility and ID. Caption matches include language and elapsed time, such as `[00:00:12.000]`. A title, description or summary can match without a matching caption. Omit `--search` to list recordings. See [Panopto](panopto.md) for discovery limits.
+- These four commands default to JSON, including on a terminal. Use `--json` or `--format json` in scripts. Choose only one output format. Text and help use colour on supported terminals. Set `NO_COLOR` to disable it. Redirected output stays plain. Sync and downloads send progress only to interactive standard error, keeping standard output available for JSON. Redirect standard error as well to silence progress.
+- The existing offline reading commands, `roster` and `test-reviews` also support `--format text`. Transcript output still defaults to timestamped text.
+
+## Shell completion
+
+With `myab` on PATH, load the script for your shell in the current session. These scripts suggest commands and options without looking up your courses. Review the generated script first if desired. Add the relevant line to your shell profile for future sessions.
+
+```sh
+# Bash
+source <(myab completion bash)
+
+# Zsh, after compinit
+source <(myab completion zsh)
+
+# Fish
+myab completion fish | source
+```
+
+```powershell
+myab completion powershell | Out-String | Invoke-Expression
+```
+
 ## Select current courses explicitly
 
-Run `myab setup` after login. It lists your memberships with their terms, lets you select courses by number, and saves exact course IDs to the local `profiles.current` allowlist used by `--active`. Existing custom settings and other profiles are preserved; the current selection is replaced. Blank course input cancels without saving. Trailing commas in course-number input are accepted, typos are retried, and an invalid optional vault path can be corrected without repeating course selection. Quoted pasted paths and POSIX escaped spaces are accepted. No courses are selected automatically, including old memberships.
+Run `myab setup` after login. It lists your memberships with their terms, lets you select courses by number, and saves exact course IDs to the local `profiles.current` allowlist used by `--active`. Existing custom settings and other profiles are preserved; the current selection is replaced. Blank course input cancels without saving. Trailing commas in course numbers are accepted and typos are retried. No courses are selected automatically, including old memberships.
 
 For an AI assistant or another non-interactive caller, first use `myab courses --json`, then pass exact IDs/codes explicitly:
 
@@ -14,19 +57,27 @@ myab setup --course YOUR_COURSE_ID --course ANOTHER_COURSE_ID
 
 `myab paths` shows the local configuration file (normally `~/.local/share/myaberdeen-cli/config.json`). Manual configuration remains supported with `config.example.json`; replace its placeholder courses. Configuration is private and should not be committed. You can persist a download location with `"downloadDir": "~/Documents/MyAberdeen"` and a nonstandard Chrome executable with `"chromePath": "/path/to/chrome"` in that file. Relative JSON paths resolve beside the configuration file rather than the current shell directory. Environment overrides take precedence and retain normal shell-relative path behaviour. Chrome discovery also checks per-user macOS/Windows installations, Windows Program Files (x86), and `/opt/google/chrome/chrome`. Both `~/` and `~\` home prefixes are accepted. `doctor` and `paths` show resolved locations; malformed configuration reports its path, and `help`/`version` remain usable.
 
+### Optional legacy Obsidian export
+
+Setup asks only for courses and preserves an existing vault setting. To configure the [legacy export](obsidian.md), pass `myab setup --vault "PATH"` and choose courses, or add `--vault "PATH"` to a complete explicit course selection. The directory must contain `Uni`. An invalid path leaves the configuration unchanged. Preview the merge with `myab merge-vault --active --dry-run`. Review potential duplicate removals before applying it and use `--keep-duplicates` to retain raw copies.
+
 The example deliberately omits `academicStartYear`: vault folders default to academic years such as `2026-27`. If you want “Year 1”, “Year 2”, etc., set your own start year with `myab setup --course YOUR_COURSE_ID --academic-start-year YYYY`. Existing start-year settings are preserved unless explicitly changed. Existing generated course directories are reused by their Blackboard course ID, including older `Unsorted` or mislabelled year folders, so the parser correction does not create duplicate notes. If multiple generated directories declare the same course, pin the intended folder with `courseDirectories` before merging.
+
+## Refresh and inspect courses
+
+**Before your first check**, run `myab paths` privately and [check the destination](authentication.md#protect-your-archive). Even `check` and plain `sync` write course exports under `downloadDir`, including available grades and messages. Set `downloadDir` or `MYAB_DOWNLOAD_DIR` to a private, unsynced folder first.
 
 ```sh
 myab courses
-myab check --course CS4028_27 --dry-run
+myab check --course CS1000_27 --dry-run
 myab check --active
 myab refresh --active
 myab brief --active --json
 myab changes --active --since 0 --json
-myab show --course CS4028_27 --id <content-id>
+myab show --course CS1000_27 --id <content-id>
 ```
 
-- `check` and plain `sync` refresh metadata without downloading lecture files.
+- `check` and plain `sync` save metadata and exports without downloading course attachments.
 - `refresh`, `download`, and `sync --download-files` also verify/download current file candidates.
 - `brief` and `status` read the local archive, including section freshness, visibility, file paths, extraction paths and recent changes. They do not launch Chrome or fetch anything.
 - `brief.stale` describes the six metadata sections (content, announcements, grades, schedule, messages and discussions). A recently checked but unavailable section is listed in `inaccessibleSections` rather than retried indefinitely. `staleSections` identifies old/missing/partial metadata; `sectionFreshness` separately reports optional file/Panopto checks. `recentChanges` contains the newest twenty changes for that course in chronological order.
@@ -46,7 +97,7 @@ Downloads save opaque ETag/Last-Modified validators alongside a verified file. S
 SHA-256 remains the local integrity check. Changed versions get a hash suffix; earlier versions are kept and catalogued. Unchanged content is not rewritten. Files, JSON and generated Markdown are written atomically. API/file errors and browser navigation diagnostics redact authentication URLs and headers. Blackboard video attachments are skipped by default. Use `--include-videos` with `download`, `refresh` or `sync --download-files` to include them alongside other files. Videos count towards the normal file-attempt limit, and a resumed run retains the video setting. Panopto uses its [separate download command](panopto.md).
 
 ```sh
-myab refresh --course CS4028_27 --limit-files 1
+myab refresh --course CS1000_27 --limit-files 1
 myab refresh --resume <run-id> --limit-files 5
 myab verify-files --active
 myab doctor

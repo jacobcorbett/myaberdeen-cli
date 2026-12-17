@@ -40,13 +40,25 @@ try {
   await fs.mkdir(app, { recursive: true });
   await fs.mkdir(runtime, { recursive: true });
   // Explicit allowlist: never copy the working tree, home, profile or course archive wholesale.
-  for (const item of ['src', 'skills', '.node-version', 'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'LICENSE', 'AGENTS.md', 'config.example.json', 'package.json', 'package-lock.json']) {
-    await fs.cp(path.join(root, item), path.join(app, item), { recursive: true });
-  }
-  // Markdown guides only: README/demo media stays in the source repository to keep bundles small.
-  await fs.mkdir(path.join(app, 'docs'));
-  for (const entry of await fs.readdir(path.join(root, 'docs'), { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.endsWith('.md')) await fs.copyFile(path.join(root, 'docs', entry.name), path.join(app, 'docs', entry.name));
+  const modules = [
+    'api', 'archive-state', 'assessment-reviews', 'browser', 'cli-options', 'cli', 'completion', 'config',
+    'content-history', 'course-paths', 'database', 'demo', 'downloads', 'export', 'extract', 'health', 'help',
+    'io', 'merge', 'offline-reading', 'panopto-browser', 'panopto-data', 'panopto-download', 'panopto-sync',
+    'roster', 'runtime-policy', 'setup', 'sync', 'terminal', 'zip'
+  ];
+  const guides = ['authentication', 'demo', 'development', 'installation', 'obsidian', 'panopto', 'usage'];
+  const media = [
+    'archive.svg', 'banner.png', 'changes.svg', 'demo.json', 'lecture.svg',
+    'terminal-demo.gif', 'terminal-demo.mp4', 'terminal-demo.png', 'terminal-mobile.svg'
+  ];
+  for (const item of [
+    ...modules.map(name => `src/${name}.js`), ...guides.map(name => `docs/${name}.md`),
+    ...media.map(name => `docs/media/${name}`), 'docs/feature-map.json',
+    'skills/myaberdeen-cli/SKILL.md', '.node-version', 'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md',
+    'SECURITY.md', 'LICENSE', 'AGENTS.md', 'config.example.json', 'package.json', 'package-lock.json'
+  ]) {
+    await fs.mkdir(path.dirname(path.join(app, item)), { recursive: true });
+    await fs.copyFile(path.join(root, item), path.join(app, item));
   }
   const npm = platform === 'win32' ? 'npm.cmd' : 'npm';
   execFileSync(npm, ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: app, stdio: 'inherit', shell: platform === 'win32' });

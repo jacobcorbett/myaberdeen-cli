@@ -34,8 +34,10 @@ test('new user gets no implicit vault or academic start year', t => {
 
 test('guided setup chooses exact memberships without creating an archive or vault', async t => {
   const { config, read } = fixture(t);
-  const answers = ['2,1,2', ''];
-  await setup(config, courses, {}, { ...quiet, ask: async () => answers.shift() });
+  const answers = ['2,1,2'];
+  const messages = [];
+  await setup(config, courses, {}, { log: line => messages.push(line), ask: async () => answers.shift() });
+  assert.match(messages.join('\n'), /myab paths.*private and unsynced[\s\S]+myab check --active/);
   assert.deepEqual(read(), { profiles: { current: ['_2_1', '_1_1'] } });
   assert.equal(fs.existsSync(config.databasePath), false);
   assert.equal(fs.existsSync(config.profileDir), false);
@@ -49,6 +51,11 @@ test('setup preserves custom settings and other profiles, and validates optional
   await setup(config, courses, { course: ['CS1000_27'], vault }, quiet);
   assert.deepEqual(read(), { ...original, profiles: { current: ['_1_1'], other: ['keep'] }, vaultRoot: vault });
   assert.equal(getConfig({ MYAB_CONFIG: config.configPath }).vaultRoot, vault);
+  await setup(config, courses, {}, { ...quiet, ask: async prompt => {
+    assert.match(prompt, /Course numbers/);
+    return '2';
+  } });
+  assert.deepEqual(read(), { ...original, profiles: { current: ['_2_1'], other: ['keep'] }, vaultRoot: vault });
 });
 
 test('cancelled or invalid guided setup leaves existing configuration byte-for-byte intact', async t => {
@@ -71,10 +78,8 @@ test('setup rejects ambiguous course codes and empty memberships without saving'
 
 test('setup detects configuration changes during prompts', async t => {
   const { config } = fixture(t);
-  let calls = 0;
   await assert.rejects(setup(config, courses, {}, { ...quiet, ask: async () => {
-    if (++calls === 1) return '1';
-    fs.writeFileSync(config.configPath, '{"custom":"new"}'); return '';
+    fs.writeFileSync(config.configPath, '{"custom":"new"}'); return '1';
   } }), /changed during setup/);
   assert.equal(fs.readFileSync(config.configPath, 'utf8'), '{"custom":"new"}');
 });

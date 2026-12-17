@@ -106,12 +106,15 @@ test('download only follows supported HTTPS hosts and never forwards Panopto coo
  const {db,dir}=archive(t);assert.throws(()=>allowedMediaUrl('http://abdn.cloud.panopto.eu/test'));
  assert.throws(()=>allowedMediaUrl('https://abdn.cloud.panopto.eu.evil.test/file'));
  const requests=[];const client={context:{cookies:async()=>[{name:'session',value:'synthetic'}]},recording:async()=>({record:{id,title:'Test',downloadable:true},downloadUrl:'https://abdn.cloud.panopto.eu/allowed.mp4'})};
- const result=await downloadRecording({client,database:db,config:{downloadDir:dir},courseId:'a',id,fetchImpl:async(url,options)=>{
+ const progress=[];
+ const result=await downloadRecording({client,database:db,config:{downloadDir:dir},courseId:'a',id,onProgress:message=>progress.push(message),fetchImpl:async(url,options)=>{
    requests.push({url,headers:options.headers});
    return requests.length===1?new Response(null,{status:302,headers:{location:'https://download.cdn.cloud.panopto.eu/allowed.mp4'}}):new Response(new Uint8Array([1,2,3]),{headers:{'content-type':'video/mp4','content-length':'3'}});
  }});
  assert.equal(requests[0].headers.Cookie,'session=synthetic');assert.equal(requests[1].headers.Cookie,undefined);
  assert.equal(result.bytes,3);assert.equal(fs.readFileSync(result.path).length,3);
+ assert.match(progress.at(-1),/saved.*3 bytes/);
+ assert.doesNotMatch(progress.join(' '),/https|session|cookie/i);
  assert.equal(db.db.prepare('SELECT COUNT(*) n FROM recording_assets').get().n,1);
 });
 test('oversized and HTML downloads leave no file or catalogue entry',async t=>{

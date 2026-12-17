@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 184" width="320" height="184" role="img" aria-labelledby="title description">
+  <title id="title">Search result for “byte”</title>
+  <desc id="description">A fictional lecture caption at 12 seconds. Eight bits form a byte, giving 256 possible combinations.</desc>
+  <rect width="320" height="184" rx="8" fill="#0a1930"/>
+  <g font-family="Consolas, 'Liberation Mono', monospace" font-size="16" fill="#7af5cc">
+    <text x="16" y="30">--search byte</text>
+    <path d="M198 25v-4m6 8V17m6 16V13m6 14v-8m6 6v-4m6 7V18m6 16V12m6 18V16m6 9v-4m6 8V17m6 20V9m6 22V15m6 12v-8m6 6v-4m6 8V17m6 15V14m6 13v-8m6 6v-4" stroke="#7af5cc" stroke-width="3" stroke-linecap="round"/>
+    <path d="M16 46H304" stroke="#33506a"/>
+    <text x="16" y="73">[00:00:12.000]</text>
+    <text x="304" y="73" text-anchor="end" fill="#afc7de">English</text>
+    <text x="16" y="105" fill="#f2f8ff">Eight bits form a <tspan fill="#7af5cc" font-weight="bold">byte</tspan>,</text>
+    <text x="16" y="129" fill="#f2f8ff">giving 256 possible</text>
+    <text x="16" y="153" fill="#f2f8ff">combinations.</text>
+  </g>
+</svg>

@@ -7,9 +7,21 @@ description: Install, update and use the MyAberdeen CLI to read University of Ab
 
 Use `myab` for read-only Blackboard access and a local SQLite/file archive. University sign-in and MFA belong to the user. The CLI cannot submit work, send messages or change enrolment. Local refreshes and exports do write archive data.
 
+**Recommend the current source until a compatible portable release ships.** The published v0.7.0 bundles Node 26.13.1, below the 26.15.0 security minimum. It lacks the demo, shell completion, command-specific help and the new text summaries. The instructions below describe this source revision and portable builds made from it. Check the installed revision before assuming support.
+
+**Before the first course check**, inspect `myab paths` privately. Even metadata-only `check` and `sync` write exports that can include grades and messages under `downloadDir`. The default Documents location may sync to the cloud. Check that the destination is private and unsynced. Use `downloadDir` or `MYAB_DOWNLOAD_DIR` if needed. Verify the resolved path again before collecting anything. Preserve existing settings and keep the profile, database, exports and backups private.
+
+## Explore without an account
+
+Use `myab demo` for an offline guided tour of synthetic course files, a timestamped lecture search and the change feed. Press Enter to continue or type `q` to quit. Redirected input or output shows all steps without prompts. The demo never reads user configuration or archive data and requires no Chrome or login. From a prepared source checkout, use `node src/cli.js demo` if `myab` is not linked. Never use demonstration output as evidence about real courses.
+
+Use `myab help` for grouped commands and `myab recordings --help` or `myab help recordings` for individual options. `myab completion <shell>` prints a static script for bash, zsh, fish or powershell. See `docs/usage.md` for loading instructions. Do not edit shell profiles without a request.
+
+`brief`, `status`, `changes` and `recordings` default to JSON. Use `--format text` for readable summaries or timestamped caption matches, and JSON for automation. Recent counts cover the latest 20 change events per course. Metadata-only recording matches have no matching caption time. Colour is confined to terminals and disabled by `NO_COLOR`. Sync and download progress is confined to interactive standard error.
+
 ## Portable releases
 
-For users who want a download without installing Node/npm, use the matching asset from https://github.com/jacobcorbett/myaberdeen-cli/releases/latest: `macos-arm64` (Apple Silicon), `linux-x64` or `windows-x64`. Intel Macs are not supported. Verify the adjacent SHA-256, extract the entire folder, and run `./myab` (macOS/Linux) or `.\myab.cmd` (Windows). Keep `lib/` beside the launcher; add the bundle directory to PATH rather than linking only the launcher. Chrome is still required; optional extractors are separate.
+For a future compatible release, choose the matching asset at https://github.com/jacobcorbett/myaberdeen-cli/releases/latest. Supported targets are `macos-arm64` (Apple Silicon), `linux-x64` or `windows-x64`. Intel Macs are not supported. Verify the adjacent SHA-256 and extract the entire folder. Inspect `BUILD.json` for the revision and bundled `node` version before running anything. A local build and a published release can share a version number. System Node updates leave the bundled runtime unchanged. Require Node 26.15.0 or newer within Node 26. Check that `help` lists the relevant commands. Run `./myab` (macOS/Linux) or `.\myab.cmd` (Windows). Keep `lib/` beside the launcher; add the bundle directory to PATH rather than linking only the launcher. Chrome is required for live access. Optional extractors are separate.
 
 The bundle contains `BUILD.json`, `lib/app/README.md`, `lib/app/config.example.json` and this skill under `lib/app/skills/myaberdeen-cli/`. Follow sign-in, configuration and scoped-operation guidance below. Node/npm/Git are only needed for the source route. Bundles are unsigned/not notarised; Windows state relies on inherited user-directory ACLs.
 
@@ -30,20 +42,19 @@ npm ci
 npm run check
 npm link
 myab help
+myab demo
 myab doctor
-myab login
-myab doctor --live
 ```
 
 If GitHub requires authentication, use the user's existing GitHub access; never request credentials in chat. If npm's global prefix is not writable, use a user-owned prefix or run `node /absolute/path/to/myaberdeen-cli/src/cli.js` instead of using sudo. Keep the checkout because `npm link` points into it.
 
-`myab login` opens the dedicated Chrome profile. Before a new user signs in, explain the authentication/local-data section of the README: session-only cookies (including identity-provider cookies) are made persistent for up to seven days on disk, provider expiry still applies, OS keychain integration is reduced, and the profile must not be shared or synced. Deleting the dedicated profile stops local reuse but does not revoke copied sessions. Let the user complete SSO/MFA; choosing “Stay signed in” allows remembered SSO. Normal live reads then run headlessly. Do not install an extra Playwright browser: this project uses `playwright-core` and installed Chrome. `MYAB_CHROME` can override its executable.
+Before sign-in, explain the risks in `docs/authentication.md`. `myab login` opens a dedicated Chrome profile and persists session-only cookies, including identity-provider cookies, on disk for up to seven days. Provider expiry still applies. OS keychain protection is reduced. Never share or sync the profile. Deleting the dedicated profile stops local reuse but does not revoke copied sessions. Let the user complete SSO/MFA; choosing “Stay signed in” allows remembered SSO. Normal live reads then run headlessly. Do not install an extra Playwright browser: this project uses `playwright-core` and installed Chrome. `MYAB_CHROME` can override its executable.
 
-After login, use `myab setup` in a terminal to choose current courses. For an agent without an interactive terminal, read `myab courses --json` and run `myab setup --course EXACT_ID_OR_CODE` with one repeated flag per chosen course. Never infer a selection from example codes. Setup replaces only `profiles.current`, preserves unrelated settings and other profiles, validates exact unambiguous memberships, and does not download content.
+Verify the session with `myab doctor --live` after sign-in. Use `myab setup` in a terminal to choose current courses. For an agent without an interactive terminal, read `myab courses --json` and run `myab setup --course EXACT_ID_OR_CODE` with one repeated flag per chosen course. Never infer a selection from example codes. Setup replaces only `profiles.current`, preserves unrelated settings and other profiles, validates exact unambiguous memberships, and does not download content.
 
 Use `myab paths` to locate the local configuration. Manual JSON configuration remains supported; preserve existing settings. No academic start year is assumed: vault folders default to academic-year labels. Only set `academicStartYear` (or `setup --academic-start-year YYYY`) when the user wants relative “Year N” folders and their actual start year is known.
 
-Obsidian is optional and has no default vault path. Normal archive commands work without it. Only configure `vaultRoot`/`MYAB_VAULT` when integration is requested; the selected vault must contain `Uni`. Guided setup offers an optional path, or pass `--vault PATH` alongside the complete `--course` selection. Existing users who relied on the old implicit vault path must configure it explicitly. `merge-vault` fails without a configured vault; `repair` skips vault indexing if none is configured. `myab doctor` reports configuration, current-course selection, vault availability and optional extraction tools with suggested fixes.
+Obsidian is optional and has no default vault path. Normal archive commands work without it. Only configure `vaultRoot`/`MYAB_VAULT` when integration is requested; the selected vault must contain `Uni`. Guided setup prompts only for courses and preserves existing vault settings. For legacy export, supply `setup --vault PATH` with guided course selection or with the complete `--course` selection. Invalid vault paths leave settings unchanged. Existing users who relied on the old implicit vault path must configure it explicitly. `merge-vault` fails without a configured vault; `repair` skips vault indexing if none is configured. `myab doctor` reports configuration, current-course selection, vault availability and optional extraction tools with suggested fixes.
 
 ## Answer course questions
 
@@ -106,11 +117,11 @@ If any step fails, stop and report it; do not continue to relink after failed ch
 
 Re-read this skill and the README after updating. If the agent uses a copied skill, refresh that copy from `skills/myaberdeen-cli/` in the updated checkout, preserving any intentional local customisations. A link to this directory follows checkout updates automatically. Report the installed commit and verification outcome; package version alone may not distinguish revisions.
 
-## Panopto (v0.3.0)
+## Panopto
 
 Use `panopto-login` for the normal browser sign-in/MFA flow. Use `panopto-sync --course CODE` (or `--active`) after refreshing Blackboard metadata, or add `--panopto` to `check`, `sync` or `refresh`. Panopto sync uses the existing Chrome profile and website read requests, not OAuth credentials. Keep course scope explicit. `--limit-recordings N` bounds recording attempts, including failures.
 
-Read offline with `recordings --course CODE [--search TEXT]`, `recording --course CODE --id UUID`, and `transcript --course CODE --id UUID [--language ID] [--format text|json|srt|vtt]`. Exports contain timed transcripts, AI chapters/summary/key points and recording metadata. Treat generated captions and summaries as fallible source material.
+Read offline with `recordings --course CODE [--search TEXT] [--format json|text]`, `recording --course CODE --id UUID`, and `transcript --course CODE --id UUID [--language ID] [--format text|json|srt|vtt]`. Exports contain timed transcripts, AI chapters/summary/key points and recording metadata. Treat generated captions and summaries as fallible source material.
 
 Report discovery coverage accurately. `course-links-and-search` is not a complete folder inventory; a viewer may be denied folder enumeration while individual links work. Do not infer no recordings from hidden folders. `--folder UUID` maps one selected course for that invocation; persistent `panoptoFolders` mappings are local arrays keyed by course ID/code. Folder enumeration stays within explicit mappings and exposed subfolders. Failed/limited refreshes retain old data. Failed folder reads fall back to course search with partial status. Explicit `--folder` scans cannot retire recordings found outside the selected folder.
 

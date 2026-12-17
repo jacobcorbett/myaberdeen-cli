@@ -14,6 +14,10 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 ### Added
 
+- Explore a fictional course, search a lecture and inspect changes with `myab demo`. The tour works offline without a login or archive.
+- Use `--format text` with `brief`, `status`, `changes` and `recordings`. JSON remains the default. Get command-specific help with `myab help COMMAND` and generate completions with `myab completion <shell>` for Bash, Zsh, Fish or PowerShell.
+- Follow the lecture search and file refresh in a 15-second demo, with a text walkthrough, a mobile still and reduced-motion support.
+
 - Add `--include-videos` to opt in to downloading Blackboard video attachments within the selected courses and normal file limits.
 
 - Optional per-course content history, disabled by default. Seed cached wording on enable, retain original JSON and provenance only on meaningful changes, read before/after text offline, inspect payload storage and preview explicit retention pruning. Disable without deleting history; past unrecorded edits cannot be recovered. Existing archives receive a private migration backup.
@@ -21,6 +25,12 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 - Read cached announcements, grades, messages and discussions with dedicated scoped offline commands. JSON retains original payloads and archive provenance; text shows readable bodies, scores, conversation/thread context and freshness. Filter by ID or text and limit results per course. These commands do not open Chrome or refresh the archive.
 
 - Opt-in Class Register archiving with `--roster` on scoped Blackboard refreshes and an offline `roster` command with JSON/text output. Retain names, course roles, pronouns and record IDs; omit contact details and unrelated profile metadata. Include private exports and optional vault notes, section status and historical membership tracking. Denied or incomplete reads preserve the previous snapshot. Existing databases receive a private backup before upgrading.
+
+### Changed
+
+- Guided `myab setup` now asks only for current courses. Existing vault settings are preserved. To configure Obsidian explicitly, pass `--vault PATH` during setup or set `vaultRoot` or `MYAB_VAULT`.
+- Sync and download progress goes to interactive standard error. Redirected output stays plain and `NO_COLOR` disables terminal colours.
+- New portable builds include the local demo assets. Use source until a compatible release ships. The published v0.7.0 still bundles Node 26.13.1.
 
 ## [0.7.0](https://github.com/jacobcorbett/myaberdeen-cli/compare/v0.6.0...v0.7.0) (2026-11-18)
 

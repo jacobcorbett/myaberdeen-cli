@@ -1,14 +1,20 @@
 [
   {
+    "id": "terminal-and-demo",
+    "code": ["src/cli.js", "src/cli-options.js", "src/completion.js", "src/demo.js", "src/help.js", "src/terminal.js"],
+    "tests": ["test/terminal.test.js", "test/completion.test.js"],
+    "docs": ["README.md", "docs/demo.md", "docs/usage.md", "skills/myaberdeen-cli/SKILL.md"]
+  },
+  {
     "id": "login-and-setup",
     "code": ["src/browser.js", "src/config.js", "src/setup.js"],
-    "tests": ["test/authentication.test.js", "test/setup.test.js"],
+    "tests": ["test/authentication.test.js", "test/setup.test.js", "test/reliability-032.test.js"],
     "docs": ["docs/authentication.md", "docs/installation.md"]
   },
   {
     "id": "archive-refresh",
-    "code": ["src/api.js", "src/sync.js", "src/database.js", "src/archive-state.js"],
-    "tests": ["test/core.test.js", "test/reliability-032.test.js"],
+    "code": ["src/api.js", "src/sync.js", "src/database.js", "src/archive-state.js", "src/health.js"],
+    "tests": ["test/core.test.js", "test/reliability-032.test.js", "test/regressions.test.js", "test/terminal.test.js"],
     "docs": ["docs/usage.md"]
   },
   {
@@ -32,7 +38,7 @@
   {
     "id": "recordings",
     "code": ["src/panopto-browser.js", "src/panopto-sync.js", "src/panopto-download.js", "src/panopto-data.js"],
-    "tests": ["test/panopto.test.js"],
+    "tests": ["test/panopto.test.js", "test/terminal.test.js"],
     "docs": ["docs/panopto.md"]
   },
   {
@@ -40,6 +46,12 @@
     "code": ["src/export.js", "src/merge.js"],
     "tests": ["test/export.test.js", "test/merge.test.js"],
     "docs": ["docs/obsidian.md"]
+  },
+  {
+    "id": "portable-release",
+    "code": ["scripts/build-release.mjs"],
+    "tests": ["scripts/smoke-release.mjs"],
+    "docs": ["docs/development.md", "docs/installation.md"]
   },
   {
     "id": "node-runtime",

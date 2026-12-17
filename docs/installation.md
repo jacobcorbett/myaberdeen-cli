@@ -2,9 +2,26 @@
 
 [← Back to the README](../README.md)
 
+**Use the current source until a new portable release ships.** The published v0.7.0 includes Node 26.13.1, below the security minimum of 26.15.0. Updating system Node leaves the bundled runtime unchanged. The published launchers also lack `demo`, command-specific help, shell completion and the new text summaries.
+
+## Install from source and sign in
+
+Install Git, npm and **Node 26.15.0 or newer within Node 26**. Other majors are unsupported. Development, CI and portable builds use the exact version in `.node-version`. SQLite is built into Node.
+
+```sh
+git clone https://github.com/jacobcorbett/myaberdeen-cli.git
+cd myaberdeen-cli
+npm ci
+npm run check
+npm link
+myab help
+```
+
+Keep the checkout in place because `npm link` points to it. If you cannot write to the global npm directory, skip the link and run `node src/cli.js help` from the checkout, replacing `help` with the desired command. Run `myab demo` to explore a fictional course offline. For real courses, continue to [sign-in and course selection](#sign-in-and-course-selection).
+
 ## Download a portable release
 
-Download the archive for your computer from [GitHub Releases](https://github.com/jacobcorbett/myaberdeen-cli/releases/latest).
+These steps apply to a [development build from this revision](development.md#build-portable-downloads-yourself) or a future compatible [GitHub release](https://github.com/jacobcorbett/myaberdeen-cli/releases/latest). A local build can still say `0.7.0` until the version is bumped.
 
 | Computer | Asset suffix | Command after extracting |
 | --- | --- | --- |
@@ -12,33 +29,46 @@ Download the archive for your computer from [GitHub Releases](https://github.com
 | Linux x64 | `linux-x64.tar.gz` | `./myab help` |
 | Windows x64 | `windows-x64.zip` | `.\myab.cmd help` |
 
-These are portable folders containing a launcher, the official Node runtime, and locked production dependencies. **No separate Node or npm installation is needed.** Extract the whole archive and keep `lib/` beside the launcher. Run it from a terminal; this is a CLI, not a desktop app. Add the extracted folder to `PATH` to use `myab` elsewhere. Do not move or symlink just the launcher.
+**The bundle includes Node. You do not need npm.** Download the matching `.sha256` file alongside the archive. In that directory, replace `ARCHIVE` with the full filename including `.zip` or `.tar.gz`.
 
-Google Chrome is still required. Start with `myab login`, complete sign-in/MFA yourself, then run `myab doctor --live`. Run `myab setup` to select your courses; the example configuration and AI skill are under `lib/app/`. Optional text extractors still need to be installed separately.
+| System | Verify before extracting |
+| --- | --- |
+| macOS | `shasum -a 256 -c ARCHIVE.sha256` |
+| Linux | `sha256sum -c ARCHIVE.sha256` |
+| Windows PowerShell | Compare `(Get-FileHash ARCHIVE -Algorithm SHA256).Hash` with the first value in `Get-Content ARCHIVE.sha256`. |
 
-Each archive has a `.sha256` checksum. On macOS use `shasum -a 256 -c ARCHIVE.sha256`; on Linux use `sha256sum -c ARCHIVE.sha256`. On Windows compare `Get-FileHash ARCHIVE.zip -Algorithm SHA256` with the supplied checksum. `BUILD.json` records the version, source commit, runtime and architecture.
+Stop if the hashes differ. Bundles are unsigned and have no macOS notarisation. A checksum verifies the download against the published file. If your OS blocks it, check the source and your device policy before continuing.
 
-Bundles are currently unsigned and not notarised, so OS security prompts may appear. Native release checks cover the platforms above; they do not verify every OS version or university login. Windows uses inherited filesystem ACLs: keep private state in your own user directory.
+Extract the **whole folder**. Before running anything, inspect `BUILD.json` for the revision, architecture and bundled `node` version. Check for Node 26.15.0 or newer within Node 26. Keep `lib/` beside the launcher and run the command above from a terminal. Add the folder to `PATH` to use `myab` elsewhere. Otherwise substitute `./myab` or `.\myab.cmd` for `myab` in the examples. The example configuration and operator skill are under `lib/app/`.
 
-To update a portable installation, download and verify the new matching archive, extract it into a new folder, run its `help` and `doctor`, then point `PATH` at that folder. Keep state/configuration outside the bundle; your existing archive and login profile are reused. Refresh any copied AI skill from the new `lib/app/skills/myaberdeen-cli/` directory. A link into an older bundle must also be repointed. Do not run Git/npm update commands inside a release bundle.
+Check that `help` lists `demo` before trying `./myab demo` or `.\myab.cmd demo`. The [offline walkthrough](demo.md) is also available under `lib/app/docs/`.
 
-## Install from source and sign in
+## Sign-in and course selection
 
-Use Node **26.15.0 or newer within Node 26**, and an installed Google Chrome. Node 22, 24 and other major versions are unsupported. The exact development and portable-release pin is **26.15.0**, recorded in `.node-version`. Runtime code uses `node:sqlite`; no extra browser is downloaded.
+Both installation routes use installed Google Chrome for live access. Read [Authentication and local data](authentication.md) before signing in. **Check the destination before your first course check.** Run `myab paths` privately. Even metadata-only checks write exports such as grades and messages under `downloadDir`. If the default `~/Documents/MyAberdeen` is shared or synced, [set a private folder](authentication.md#protect-your-archive) first.
 
 ```sh
-git clone https://github.com/jacobcorbett/myaberdeen-cli.git
-cd myaberdeen-cli
-npm ci
-npm link
+myab doctor
 myab login
 myab doctor --live
 myab setup
 ```
 
-Complete Aberdeen's normal password/MFA flow yourself. If Microsoft offers **Stay signed in?**, choose **Yes**. The CLI can reuse remembered SSO when the Blackboard session expires; it cannot override university expiry or MFA requirements. Authentication state stays inside the private Chrome profile.
+Complete sign-in and MFA yourself in Chrome. Select your current courses by number and check the term. Setup saves the selection as `profiles.current` for `--active`. It leaves other profiles and unrelated settings intact and downloads no course materials.
 
-Read [Authentication and local data](authentication.md) before signing in, including how session cookies are persisted and how to stop local reuse.
+Without an interactive terminal, use `myab courses --json` after sign-in, then `myab setup --course CODE_A --course CODE_B`. Replace the examples with exact, unambiguous IDs or codes. Supply the **full** selection each time because setup replaces the current list.
+
+Run `myab check --active` to save metadata and exports, then `myab brief --active --format text` to inspect the archive. Use `myab refresh --active` when you also want files. PDF text extraction needs Poppler's `pdftotext`. Word and PowerPoint extraction is built in. See [Using your archive](usage.md).
+
+### Optional Obsidian integration
+
+Guided setup asks only for courses. Earlier releases may offer a vault prompt, which you can leave blank. To opt in, use `myab setup --course CODE --vault "PATH"` with your complete selection and a vault containing a `Uni` directory. To configure a vault without reselecting courses, set `vaultRoot` in the file shown by `myab paths` or use `MYAB_VAULT`. Omitting `--vault` preserves existing settings. An academic start year is optional. Preview any merge first with `myab merge-vault --active --dry-run`. See [Exports and Obsidian](obsidian.md).
+
+## Update a portable installation
+
+Until a compatible replacement ships, use the [source instructions](#install-from-source-and-sign-in). Remove the old bundle from `PATH` or use `node src/cli.js` in the checkout to avoid launching it by mistake.
+
+When a replacement ships, download and verify it as above. Extract it into a **new folder**, run that folder's launcher with `help` and `doctor`, then update `PATH`. Confirm `myab version` matches the new release and `myab help` lists the expected commands. Preserve the external profile, settings and archive. Refresh copied skills or repoint links to the new `lib/app/skills/myaberdeen-cli/`. Git and npm update commands apply only to source checkouts.
 
 ## AI agent skill and updates
 
@@ -50,7 +80,9 @@ Example request:
 
 > Read `skills/myaberdeen-cli/SKILL.md`, install this CLI, help me sign in, and configure only the courses I select. When I ask for an update, check GitHub, preserve my local state and changes, update the CLI and skill, and verify the installed revision.
 
-There is no published npm package or built-in self-updater. The following updates a **source checkout**; portable downloads use the replacement procedure above. For source updates, first inspect `git status`, verify `origin`, run `git fetch origin`, and review incoming changes. On a clean `main` checkout that can fast-forward, run these commands in order, stopping if any fails:
+## Update a source checkout
+
+There is no published npm package or built-in self-updater. The following updates a **source checkout**; portable downloads use the replacement procedure above. For source updates, first inspect `git status`, verify `origin`, run `git fetch origin`, and review incoming changes. Check the incoming `.node-version` and install a compatible runtime first. On a clean `main` checkout that can fast-forward, run these commands in order. Skip `npm link` if using the direct entry point. Stop if any command fails.
 
 ```sh
 git merge --ff-only origin/main

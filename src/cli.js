@@ -23,6 +23,10 @@ import { getAssessmentReviews, renderAssessmentReviews } from './assessment-revi
 import { readRosters, renderRosters } from './roster.js';
 import { OFFLINE_READ_COMMANDS, readCourseItems, renderCourseItems } from './offline-reading.js';
 import { setup } from './setup.js';
+import { help } from './help.js';
+import { completion } from './completion.js';
+import { demo } from './demo.js';
+import { clean, diagnostic, plainText, progress, renderBrief, renderChanges, renderRecordings, styledText } from './terminal.js';
 
 let config, options, command, release, activeSession;
 const controller = new AbortController();
@@ -31,7 +35,9 @@ process.once('SIGINT', () => onSignal('SIGINT')); process.once('SIGTERM', () => 
 try {
   assertSupportedRuntime();
   ({ command, options } = parseArgs(process.argv.slice(2)));
-  if (command === 'help') printHelp();
+  if (command === 'help') console.log(help(options.topic));
+  else if (command === 'completion') console.log(completion(options.shell));
+  else if (command === 'demo') await demo({ signal: controller.signal, onInterrupt: () => onSignal('SIGINT') });
   else if (command === 'version') console.log(JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   else {
     config = getConfig();
@@ -55,7 +61,7 @@ try {
       const { memberships, terms } = await getAccountOverview(session);
       const names = new Map(terms.map(t => [t.id, t.name]));
       const courses = selected(memberships.map(m => { const c = courseFromMembership(m); return { ...c, term_name: names.get(c?.termId) }; })).slice(0, options.limitCourses);
-      if (options.json) output(courses); else for (const c of courses) console.log(`${courseCode(c)}\t${c.name || ''}\t${c.id}`);
+      if (options.json) output(courses); else for (const c of courses) console.log([courseCode(c), c.name, c.id].map(clean).join('\t'));
     });
     else if (['sync', 'check', 'download', 'refresh'].includes(command)) await runSync();
     else if (command === 'doctor') {
@@ -70,7 +76,7 @@ try {
   }
 } catch (error) {
   if (error instanceof ConfigurationError && ['paths', 'doctor'].includes(command)) output({ ...getConfigPaths(), configError: safeMessage(error), suggestions: ['Fix the configuration file, then retry. Help and version work without valid configuration.'] });
-  else console.error(`Error: ${safeMessage(error)}`);
+  else diagnostic(error.message || error);
   if (!controller.signal.aborted) process.exitCode = error instanceof AuthenticationRequiredError ? 2 : 1;
 } finally { if (release) release(); }
 
@@ -106,11 +112,11 @@ async function localCommand() {
       } else output(historyStatus(database, courseIds));
     } else if (OFFLINE_READ_COMMANDS.includes(command)) {
       const result = readCourseItems(database, courses, command, { ...options, freshnessMinutes: config.freshnessMinutes ?? 60 });
-      if (options.format === 'text') process.stdout.write(renderCourseItems(result));
+      if (options.format === 'text') process.stdout.write(styledText(renderCourseItems(result)));
       else output(result);
     } else if (command === 'roster') {
       const rosters = readRosters(database, courses);
-      if (options.format === 'text') process.stdout.write(renderRosters(rosters));
+      if (options.format === 'text') process.stdout.write(styledText(renderRosters(rosters)));
       else output(rosters);
     } else if (command === 'test-reviews') {
       let reviews = getAssessmentReviews(database, courseIds);
@@ -119,11 +125,16 @@ async function localCommand() {
         reviews = reviews.filter(review => review.id === options.id);
         if (!reviews.length) throw new Error('Test review not archived. Run check for this course first.');
       }
-      if (options.format === 'text') process.stdout.write(renderAssessmentReviews(reviews));
+      if (options.format === 'text') process.stdout.write(styledText(renderAssessmentReviews(reviews)));
       else output(reviews);
     } else if (['recordings', 'recording', 'transcript'].includes(command)) {
       const records = getRecordings(database, courseIds);
-      if (command === 'recordings') { output(searchRecordings(records, options.search)); return; }
+      if (command === 'recordings') {
+        const result = searchRecordings(records, options.search);
+        if (options.format === 'text') console.log(renderRecordings(result, courses, options.search));
+        else output(result);
+        return;
+      }
       const matches = records.filter(r => r.id === recordingId(options.id));
       if (matches.length !== 1) throw new Error('Select one course containing this archived recording. Run panopto-sync first if needed.');
       const record = matches[0];
@@ -131,13 +142,27 @@ async function localCommand() {
       const language = options.language || Object.keys(record.transcripts || {})[0];
       const track = record.transcripts?.[language];
       if (!track) throw new Error('Requested transcript is not available; inspect recording for available languages.');
-      process.stdout.write(transcriptText(track.captions, options.format || (options.json ? 'json' : 'text')));
+      const format = options.format || (options.json ? 'json' : 'text');
+      const text = transcriptText(track.captions, format);
+      if (format === 'text') process.stdout.write(styledText(text));
+      else if (process.stdout.isTTY && format !== 'json') process.stdout.write(plainText(text));
+      else process.stdout.write(text);
     } else if (command === 'status' || command === 'brief') {
-      if (command === 'status' && database.db.prepare('PRAGMA user_version').get().user_version < 2) output(database.status());
-      else output(brief(database, config, courseIds));
+      const legacy = command === 'status' && database.db.prepare('PRAGMA user_version').get().user_version < 2;
+      if (legacy && options.format === 'text') {
+        const files = database.db.prepare('SELECT COUNT(*) AS n FROM files WHERE course_id=?');
+        const total = courseIds.reduce((n, id) => n + files.get(id).n, 0);
+        console.log(renderBrief({ counts: { courses: courseIds.length, files: total } }));
+        return;
+      }
+      const result = legacy ? database.status() : brief(database, config, courseIds);
+      if (options.format === 'text') console.log(renderBrief(result));
+      else output(result);
     } else if (command === 'changes') {
       const changes = database.changes({ courseIds, since: options.since || 0, limit: options.limit || 100 });
-      output({ changes, nextCursor: changes.at(-1)?.id || options.since || 0 });
+      const result = { changes, nextCursor: changes.at(-1)?.id || options.since || 0 };
+      if (options.format === 'text') console.log(renderChanges(result, courses));
+      else output(result);
     } else if (command === 'show') {
       if (courseIds.length !== 1) throw new Error('show requires exactly one selected course.');
       const row = database.db.prepare('SELECT * FROM content WHERE course_id=? AND id=?').get(courseIds[0], options.id);
@@ -155,6 +180,9 @@ async function localCommand() {
       if (result.skipped.length) process.exitCode = 3;
     }
   } finally { database.close(); }
+}
+function reportSyncErrors(database, runId) {
+  for (const row of database.errors(runId)) diagnostic(`${row.course_id} · ${row.section} · ${row.error}`);
 }
 async function runSync() {
   let database;
@@ -180,12 +208,15 @@ async function runSync() {
         if (options.dryRun) { output({ dryRun: true, downloadFiles, includeVideos: !!options.includeVideos, roster: !!options.roster, courses }); return; }
         resumeIds = courses.map(c => c.id);
       }
-      const result = await syncArchive({ session, database, config, courseQuery: courseQueries(config, options), selectedIds: resumeIds, resumeFrom: options.resume, limitCourses: options.limitCourses, limitFiles: options.limitFiles, downloadFiles, includeVideos: !!options.includeVideos, deep: !!options.deep, roster: !!options.roster, signal: controller.signal, onProgress: message => console.error(message) });
+      const result = await syncArchive({ session, database, config, courseQuery: courseQueries(config, options), selectedIds: resumeIds, resumeFrom: options.resume, limitCourses: options.limitCourses, limitFiles: options.limitFiles, downloadFiles, includeVideos: !!options.includeVideos, deep: !!options.deep, roster: !!options.roster, signal: controller.signal, onProgress: progress });
+      reportSyncErrors(database, result.runId);
       if (options.panopto) {
         const courses = database.db.prepare('SELECT * FROM courses').all().filter(c => result.courseIds.includes(c.id));
-        result.panopto = await syncPanopto({ session, database, config, courses, limitRecordings: options.limitRecordings, signal: controller.signal, onProgress: message => console.error(message) });
+        result.panopto = await syncPanopto({ session, database, config, courses, limitRecordings: options.limitRecordings, signal: controller.signal, onProgress: progress });
+        reportSyncErrors(database, result.panopto.runId);
         if (result.panopto.status !== 'completed') process.exitCode = 3;
       }
+      progress('Writing course exports…');
       exportArchive(database, config, { courseIds: result.courseIds });
       if (options.extract) { result.extraction = extractFiles(database, config, { courseIds: result.courseIds }); if (result.extraction.errors.length) process.exitCode = 3; }
       output(result);
@@ -199,38 +230,6 @@ async function withSession(callback) {
   finally { await session.close(); activeSession = null; }
 }
 function output(value) { console.log(JSON.stringify(value, null, 2)); }
-function printHelp() {
-  console.log(`Usage: myab <command> [options]
-
-Network: login, courses, check (metadata), sync, refresh/download (metadata and files)
-Offline: brief/status, changes, show, extract, export, merge-vault, verify-files, relocate-files
-Panopto: panopto-login, panopto-sync, recordings, recording, transcript, panopto-download
-Getting started: login, setup (choose current courses), check --active
-Setup: [--course <exact-ID/code>] (repeatable) [--vault <path>] [--academic-start-year YYYY]
-Maintenance: doctor [--live], repair, paths, version
-
-Select: --course <ID/code/name> (repeatable), --term <name>, --profile <name>, --active, --all
-Mutating/archive commands require explicit scope. --active uses config.profiles.current.
-Preview: --dry-run on check/sync/refresh/download/export/merge-vault
-Sync: --limit-courses N, --limit-files N, --deep, --resume <run-id>, --headed, --extract
-Panopto sync: --course/--active/--all [--limit-recordings N] [--folder UUID] [--dry-run]
-Blackboard video attachments: --include-videos on download/refresh or sync --download-files.
-Panopto metadata and captions: add --panopto to check/sync/refresh.
-Panopto read: recordings --course CODE [--search TEXT]; recording --course CODE --id UUID
-Transcript: --course CODE --id UUID [--language NAME] [--format text|json|srt|vtt]
-Panopto download: --course CODE --id UUID [--dry-run] [--max-bytes N] (default 2 GiB)
-Offline reading: announcements|grades|messages|discussions --course CODE [--format json|text]
-Filter offline reading: --id ID, --search TEXT, --limit N (per course)
-Class Register: roster --course CODE [--format json|text]; refresh with check --course CODE --roster
-Test reviews: test-reviews --course CODE [--id ATTEMPT_ID] [--format json|text]
-History: content-history --active [--enable | --disable | --keep N [--apply]]
-  content-history --course <code> --id <content-id> [--version N]
-Read: changes --since <cursor-or-ISO-date> [--limit N]; show --course <code> --id <content-id>
-Relocate: --from <old-root> --to <new-root> [--apply]; destinations are hash-verified
-Merge: --keep-duplicates; preview generated notes and removals with --dry-run
-All structured output is JSON; --json is also accepted on data commands.
-Exit: 0 success, 1 error, 2 login required, 3 partial/limited, 130/143 cancelled`);
-}
 async function login() {
   console.log('Opening the dedicated MyAberdeen Chrome profile.');
   console.log('This stores sign-in cookies locally, extending session-only cookies to seven days on disk; provider expiry still applies.');
@@ -255,7 +254,7 @@ async function login() {
       if (session.xsrfToken) {
         try {
           const user = await session.verifyAuthentication();
-          console.log(`Login verified for ${user.userName || user.name?.given || user.id}.`);
+          console.log(`Login verified for ${clean(user.userName || user.name?.given || user.id)}.`);
           authenticatedCookies = await session.context.cookies();
           break;
         } catch (error) {
@@ -318,12 +317,13 @@ async function runPanopto() {
     await withPanoptoSession(async session => {
       if (command === 'panopto-sync') {
         database.recoverInterruptedRuns();
-        const result = await syncPanopto({ session, database, config, courses, limitRecordings: options.limitRecordings, folder: options.folder, signal: controller.signal, onProgress: message => console.error(message) });
+        const result = await syncPanopto({ session, database, config, courses, limitRecordings: options.limitRecordings, folder: options.folder, signal: controller.signal, onProgress: progress });
+        reportSyncErrors(database, result.runId);
         exportArchive(database, config, { courseIds: courses.map(c => c.id) }); output(result);
         if (result.status !== 'completed') process.exitCode = 3;
       } else {
         const client = new PanoptoClient(session, { signal: controller.signal });
-        try { await client.open(); output(await downloadRecording({ client, database, config, courseId: courses[0].id, id: options.id, signal: controller.signal, dryRun: !!options.dryRun, maxBytes: options.maxBytes })); }
+        try { await client.open(); output(await downloadRecording({ client, database, config, courseId: courses[0].id, id: options.id, signal: controller.signal, dryRun: !!options.dryRun, maxBytes: options.maxBytes, onProgress: progress })); }
         finally { await client.close(); }
       }
     });
