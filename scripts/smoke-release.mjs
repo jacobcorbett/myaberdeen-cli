@@ -29,6 +29,21 @@ try {
   assert.equal(JSON.parse(await fs.readFile(path.join(app, 'package.json'), 'utf8')).license, 'MIT');
   await fs.access(path.join(app, 'SECURITY.md'));
   await fs.access(path.join(app, 'CONTRIBUTING.md'));
+  const docs = (await fs.readdir(path.join(root, 'docs'))).filter(name => name.endsWith('.md'));
+  const expectedMedia = new Set();
+  const checkCopy = async item => {
+    const source = await fs.readFile(path.join(root, item));
+    assert.ok(source.length && source.equals(await fs.readFile(path.join(app, item))), `Stale or empty release file: ${item}`);
+    return source;
+  };
+  await checkCopy('docs/feature-map.json');
+  for (const item of ['README.md', ...docs.map(name => `docs/${name}`)]) {
+    const guide = (await checkCopy(item)).toString();
+    for (const match of guide.matchAll(/[("'](?:docs\/)?media\/([\w.-]+)/g)) expectedMedia.add(match[1]);
+  }
+  assert.ok(expectedMedia.has('terminal-mobile.svg'));
+  assert.deepEqual((await fs.readdir(path.join(app, 'docs/media'))).sort(), [...expectedMedia].sort());
+  for (const name of expectedMedia) await checkCopy(`docs/media/${name}`);
   const state = path.join(temp, 'private-state');
   const env = { ...process.env, NODE_PATH: '', NODE_OPTIONS: '', MYAB_CONFIG: path.join(state, 'config.json'), MYAB_STATE_DIR: state, MYAB_DATABASE: path.join(state, 'archive.sqlite'), MYAB_PROFILE_DIR: path.join(state, 'profile'), MYAB_DOWNLOAD_DIR: path.join(state, 'downloads'), MYAB_VAULT: path.join(state, 'vault') };
   // Exercise the actual launcher, including extraction to a path containing spaces.
@@ -42,6 +57,18 @@ try {
   };
   assert.match(run(['help']), /Usage: myab/);
   assert.match(run(['help']), /panopto-sync/);
+  assert.doesNotMatch(run(['help']), /obsidian|vault/i);
+  assert.match(run(['merge-vault', '--help']), /Obsidian/);
+  assert.match(run(['recordings', '--help']), /--search byte --format text/);
+  for (const shell of ['bash', 'zsh', 'fish', 'powershell']) assert.match(run(['completion', shell]), /recordings/);
+  const demo = run(['demo']);
+  assert.match(demo, /CS1000_27.*Example Computing/);
+  assert.match(demo, /\[00:00:12\.000\].*Eight bits form a byte/);
+  assert.match(demo, /Binary lab\.md[\s\S]+Next cursor/);
+  assert.doesNotMatch(demo, /Enter for/);
+  assert.ok(!demo.includes('\x1b'));
+  await assert.rejects(fs.access(state), { code: 'ENOENT' });
+  await fs.access(path.join(app, 'skills/myaberdeen-cli/SKILL.md'));
   assert.equal(run(['version']).trim(), pkg.version);
   const build = JSON.parse(await fs.readFile(path.join(bundle, 'BUILD.json'), 'utf8'));
   assert.equal(build.node, `v${RELEASE_NODE}`);
@@ -67,6 +94,9 @@ try {
   `;
   execFileSync(runtime, ['--input-type=module', '-e', fixture], { cwd: app, env, stdio: 'inherit' });
   JSON.parse(run(['status']));
+  for (const command of ['status', 'brief']) assert.match(run([command, '--format', 'text']), /CS1000_27.*Synthetic course/);
+  assert.match(run(['changes', '--format', 'text']), /Next cursor/);
+  assert.match(run(['recordings', '--course', 'CS1000_27', '--search', 'transcript', '--format', 'text']), /\[00:00:00\.000\] Language ID 1\s+Synthetic transcript/);
   assert.equal(JSON.parse(run(['content-history', '--course', 'CS1000_27', '--enable'])).versions, 1);
   const contentVersion = JSON.parse(run(['content-history', '--course', 'CS1000_27', '--id', 'page']))[0].version;
   assert.equal(JSON.parse(run(['content-history', '--course', 'CS1000_27', '--id', 'page', '--version', String(contentVersion)])).after.text, 'Synthetic baseline wording');
