@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img">
+  <title>MyAberdeen CLI — Search lecture transcripts offline.</title>
+  <defs>
+    <radialGradient id="light" cx=".85" cy=".44" r=".72">
+      <stop stop-color="#123149"/><stop offset="1" stop-color="#0a1930"/>
+    </radialGradient>
+    <linearGradient id="wave">
+      <stop stop-color="#7af5cc" stop-opacity="0"/><stop offset=".33" stop-color="#63d9c1" stop-opacity=".6"/>
+      <stop offset=".58" stop-color="#7af5cc"/><stop offset=".58" stop-color="#529fb2" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#448698" stop-opacity=".12"/>
+    </linearGradient>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#light)"/>
+  <g transform="translate(106 103) scale(.91)">
+  <g id="lockup">
+    <g transform="scale(1.55)">
+  <g id="archive" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M10 83 58 57Q64 54 70 57L118 83Q125 87 118 91L70 117Q64 120 58 117L10 91Q3 87 10 83Z" fill="#239f99" stroke="#0a1930" stroke-width="5"/>
+    <path d="M10 63 58 37Q64 34 70 37L118 63Q125 67 118 71L70 97Q64 100 58 97L10 71Q3 67 10 63Z" fill="#7af5cc" stroke="#0a1930" stroke-width="5"/>
+    <path d="M10 43 58 17Q64 14 70 17L118 43Q125 47 118 51L70 77Q64 80 58 77L10 51Q3 47 10 43Z" fill="#0a1930" stroke="#0a1930" stroke-width="14"/>
+    <path d="M10 43 58 17Q64 14 70 17L118 43Q125 47 118 51L70 77Q64 80 58 77L10 51Q3 47 10 43Z" fill="#0a1930" stroke="#7af5cc" stroke-width="7"/>
+    <path d="m48 35 19 11-19 11m19 4 20-11" stroke="#7af5cc" stroke-width="8" fill="none"/>
+  </g>
+    </g>
+    <g transform="translate(246 56)">
+  <!-- Original lettering, with a shared bowl and aperture for the lowercase forms. -->
+  <g id="wordmark" fill="#f2f8ff">
+    <path id="M" d="M0 80V0H17L43 48 69 0H86V80H71V25L49 66H37L15 25V80Z"/>
+    <path id="y" d="M93 21H109L125 63 140 21H156L130 88Q124 105 108 105H99V92H107Q115 92 118 81Z"/>
+    <path id="A" fill-rule="evenodd" d="M154 80 184 0H202L233 80H216L210 63H176L170 80ZM181 50H205L193 16Z"/>
+    <path id="b" fill-rule="evenodd" d="M240 80V-4H255V29Q262 19 275 19C292 19 303 32 303 50S292 82 275 82Q262 82 254 72V80ZM255 50C255 61 262 69 272 69S288 61 288 50 282 32 272 32 255 39 255 50Z"/>
+    <path id="e" fill-rule="evenodd" d="M369 55H325C326 65 333 70 342 70Q353 70 358 62L369 68Q361 82 341 82C322 82 310 69 310 51S322 19 340 19C360 19 372 33 369 55ZM325 45H355Q353 31 340 31Q328 31 325 45Z"/>
+    <path id="r" d="M380 80V21H394V32Q400 18 417 20V35C403 33 395 40 395 54V80Z"/>
+    <use href="#b" transform="translate(723 0) scale(-1 1)"/>
+    <use href="#e" x="181"/>
+    <use href="#e" x="248"/>
+    <path id="n" d="M628 80V21H642V29Q649 19 662 19C677 19 686 29 686 46V80H671V48Q671 32 658 32C649 32 643 39 643 49V80Z"/>
+    <g fill="#7af5cc">
+      <path id="C" d="M795 19 782 27C778 19 770 13 760 13 745 13 735 24 735 40S745 67 760 67Q776 67 783 53L796 61Q785 82 760 82C736 82 719 64 719 40S736-2 760-2Q784-2 795 19Z"/>
+      <path id="L" d="M806 0H822V66H858V80H806Z"/>
+      <path id="I" d="M867 0H912V13H897V67H912V80H867V67H882V13H867Z"/>
+    </g>
+  </g>
+    </g>
+  </g>
+  </g>
+
+  <text x="640" y="373" text-anchor="middle" font-family="Segoe UI, sans-serif" font-weight="600" letter-spacing="-1.4" font-size="53" fill="#e6f2ff">Search lecture transcripts offline.</text>
+  <g id="audio" transform="translate(-20 516)">
+    <path stroke="url(#wave)" stroke-width="6" stroke-linecap="round" d="M0 -13v26 M12 -7v14 M24 -10v20 M36 -18v36 M48 -15v30 M60 -13v26 M72 -41v82 M84 -54v108 M96 -24v48 M108 -42v84 M120 -73v146 M132 -37v74 M144 -17v34 M156 -32v64 M168 -23v46 M180 -9v18 M192 -11v22 M204 -16v32 M216 -11v22 M228 -9v18 M240 -23v46 M252 -30v60 M264 -15v30 M276 -30v60 M288 -54v108 M300 -30v60 M312 -17v34 M324 -34v68 M336 -25v50 M348 -9v18 M360 -10v20 M372 -12v24 M384 -8v16 M396 -6v12 M408 -10v20 M420 -12v24 M432 -8v16 M444 -16v32 M456 -32v64 M468 -22v44 M480 -16v32 M492 -41v82 M504 -36v72 M516 -13v26 M528 -19v38 M540 -23v46 M552 -11v22 M564 -8v16 M576 -14v28 M588 -13v26 M600 -8v16 M612 -16v32 M624 -34v68 M636 -25v50 M648 -22v44 M660 -65v130 M672 -62v124 M684 -23v46 M696 -41v82 M708 -52v104 M720 -21v42 M732 -12v24 M744 -19v38 M756 -14v28 M768 -7v14 M780 -12v24 M792 -18v36 M804 -13v26 M816 -13v26 M828 -38v76 M840 -38v76 M852 -16v32 M864 -34v68 M876 -45v90 M888 -19v38 M900 -13v26 M912 -20v40 M924 -13v26 M936 -6v12 M948 -8v16 M960 -10v20 M972 -7v14 M984 -7v14 M996 -17v34 M1008 -19v38 M1020 -11v22 M1032 -28v56 M1044 -44v88 M1056 -23v46 M1068 -19v38 M1080 -38v76 M1092 -25v50 M1104 -9v18 M1116 -14v28 M1128 -16v32 M1140 -9v18 M1152 -8v16 M1164 -17v34 M1176 -18v36 M1188 -11v22 M1200 -33v66 M1212 -58v116 M1224 -32v64 M1236 -31v62 M1248 -72v144 M1260 -49v98 M1272 -17v34 M1284 -29v58 M1296 -27v54 M1308 -11v22 M1320 -9v18"/>
+    <path stroke="#7af5cc" stroke-width="3" d="M768 -86v172"/>
+    <path fill="#7af5cc" d="M758 -90h20l-10 14Z"/>
+  </g>
+</svg>

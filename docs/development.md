@@ -4,12 +4,16 @@
 
 ## Checks, lint and coverage
 
+Use Git, npm and Node **26.15.0 or newer within Node 26**. For the same runtime as CI, install the exact version in [`.node-version`](../.node-version). The tests use synthetic data and mocked services. They require no university login. Read [Contributing](../CONTRIBUTING.md) before preparing a change.
+
 ```sh
 npm ci
 npm run check     # runtime check, syntax check, ESLint, then the test suite
 npm run lint      # ESLint only (flat config in eslint.config.js)
 npm test          # test suite only
 npm run coverage  # tests with Node's built-in line/branch/function coverage for src/
+npm run audit:security
+git diff --check
 ```
 
 Each script first checks the Node version against the supported runtime policy and stops with a clear message if dependencies are missing; run `npm ci` in that case. ESLint and its configuration packages are development dependencies only and are never included in portable downloads. Coverage is reported for information; it has no failing threshold.
@@ -20,11 +24,13 @@ Dependabot checks npm dependencies and pinned GitHub Actions weekly, grouping mi
 
 In a Git checkout, use Python 3.10 or later for the same repository checks as the security job. Run `python3 scripts/repo_starter.py check .` after staging new files. This project keeps the check command from Repo Starter and also checks tracked files against the repository's `.gitignore` rules. Keep the [feature map](feature-map.json) linked to tracked source files, tests and guides. The path checks cannot identify private content inside an ordinary file. Inspect the staged diff too.
 
-Prefer clear names and tests. Put explanations in documentation. The [Repo Starter](../scripts/comment-check/check.py) check rejects new comments in tracked `.js`, `.mjs`, `.cjs` and `.py` files. Existing comments, shebangs and Python docstrings are allowed. Stage new files before checking against the PR base.
+Prefer clear names and tests. Put explanations in documentation. The [Repo Starter](https://github.com/jacobcorbett/myaberdeen-cli/blob/main/scripts/comment-check/check.py) check rejects new comments in tracked `.js`, `.mjs`, `.cjs` and `.py` files. Existing comments, shebangs and Python docstrings are allowed. Stage new files before checking against the PR base.
 
 ```sh
 npm ci --prefix scripts/comment-check --ignore-scripts
 python3 scripts/comment-check/check.py --base origin/main
+python3 scripts/test_repo_starter.py
+python3 -m py_compile scripts/render-readme.py
 ```
 
 For a required directive or licence, add its exact text including delimiters to `.comment-exceptions.json` at the repository root, for example `{"scripts/example.py":["# noqa: F401"]}`. Review exceptions alongside the code.
@@ -40,7 +46,11 @@ npm run build:release
 npm run smoke:release
 ```
 
-The build targets the current OS/CPU and downloads the matching official Node distribution for the exact version pinned in `.node-version` (26.15.0), independently of the build host version, verifying its published SHA-256. Internet access, npm and `tar` (macOS/Linux) or PowerShell (Windows) are required. Outputs go to ignored `dist/`. An explicit source allowlist excludes local profiles, archives and configuration, and copies only the Markdown guides from `docs/` (README and demo images, video and the demo fixture remain in the repository); the project MIT licence, security policy, contribution guide, and dependency/Node licence files are included. The smoke check extracts the archive into a temporary path containing spaces and exercises the actual launcher, bundled dependencies and SQLite with synthetic data, without university credentials.
+The build targets the current OS/CPU and downloads the matching official Node distribution for the exact version pinned in `.node-version` (26.15.0), independently of the build host version, verifying its published SHA-256. Internet access, npm and `tar` (macOS/Linux) or PowerShell (Windows) are required. Outputs go to ignored `dist/`.
+
+An explicit allowlist includes the application, operator skill, Markdown guides, feature map, selected artwork and fictional demo media, project MIT licence, security policy, contribution guide and dependency/runtime licences. It excludes private configuration, profiles and archive data. A local build can share a version number with a published release. Inspect `BUILD.json` for the source revision, dirty flag and bundled Node version.
+
+The smoke check verifies the archive checksum, extracts the archive into a temporary path containing spaces and exercises the actual launcher, bundled dependencies and SQLite with synthetic data. It compares the packaged guides, feature map and linked media with the source checkout. Repeat on each target platform before publishing.
 
 ## Checked auto-merge
 
