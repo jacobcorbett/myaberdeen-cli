@@ -1,14 +1,15 @@
 import { OFFLINE_READ_COMMANDS } from './offline-reading.js';
 
 const COMMON = ['course', 'term', 'profile', 'active', 'all', 'json'];
-const ALLOWED = {
+export const SHELLS = ['bash', 'zsh', 'fish', 'powershell'];
+export const ALLOWED = {
   ...Object.fromEntries(OFFLINE_READ_COMMANDS.map(command => [command, [...COMMON, 'format', 'id', 'search', 'limit']])),
   'content-history': [...COMMON, 'enable', 'disable', 'id', 'version', 'keep', 'apply'],
   setup: ['course', 'vault', 'academic-start-year'],
-  login: [], paths: [], help: [], version: [],
+  login: [], paths: [], help: [], version: [], demo: [], completion: [],
   'panopto-login': [],
   'panopto-sync': [...COMMON, 'headed', 'limit-recordings', 'folder', 'dry-run'],
-  recordings: [...COMMON, 'search'],
+  recordings: [...COMMON, 'search', 'format'],
   roster: [...COMMON, 'format'],
   'test-reviews': [...COMMON, 'id', 'format'],
   recording: [...COMMON, 'id'],
@@ -21,16 +22,22 @@ const ALLOWED = {
   refresh: [...COMMON, 'headed', 'limit-courses', 'limit-files', 'include-videos', 'dry-run', 'deep', 'roster', 'resume', 'extract', 'panopto', 'limit-recordings'],
   export: [...COMMON, 'dry-run'], 'merge-vault': [...COMMON, 'dry-run', 'keep-duplicates'],
   extract: COMMON,
-  status: COMMON, brief: COMMON, changes: [...COMMON, 'since', 'limit'], show: [...COMMON, 'id'],
+  status: [...COMMON, 'format'], brief: [...COMMON, 'format'], changes: [...COMMON, 'since', 'limit', 'format'], show: [...COMMON, 'id'],
   doctor: ['live', 'json', 'headed'], 'verify-files': COMMON,
   'relocate-files': [...COMMON, 'from', 'to', 'apply'], repair: ['json']
 };
-const VALUES = new Set(['course', 'term', 'profile', 'limit-courses', 'limit-files', 'since', 'limit', 'id', 'from', 'to', 'resume', 'folder', 'limit-recordings', 'search', 'language', 'format', 'max-bytes', 'vault', 'academic-start-year', 'version', 'keep']);
+export const VALUES = new Set(['course', 'term', 'profile', 'limit-courses', 'limit-files', 'since', 'limit', 'id', 'from', 'to', 'resume', 'folder', 'limit-recordings', 'search', 'language', 'format', 'max-bytes', 'vault', 'academic-start-year', 'version', 'keep']);
 export function parseArgs(args) {
   if (args.length === 1 && args[0] === '--version') return { command: 'version', options: {} };
-  if (!args.length || args.includes('-h') || args.includes('--help')) return { command: 'help', options: {} };
+  if (!args.length || ['-h', '--help'].includes(args[0])) return { command: 'help', options: {} };
   const command = args[0], options = {};
-  if (!ALLOWED[command]) throw new Error(`Unknown command: ${command}. Run: myab help`);
+  if (!Object.hasOwn(ALLOWED, command)) throw new Error(`Unknown command: ${command}. Run: myab help`);
+  if (args.includes('-h') || args.includes('--help')) return { command: 'help', options: { topic: command } };
+  if (command === 'help' && args.length === 2 && Object.hasOwn(ALLOWED, args[1])) return { command, options: { topic: args[1] } };
+  if (command === 'completion') {
+    if (args.length !== 2 || !SHELLS.includes(args[1])) throw new Error(`Usage: myab completion <${SHELLS.join('|')}>`);
+    return { command, options: { shell: args[1] } };
+  }
   for (let i = 1; i < args.length; i++) {
     const name = args[i].replace(/^--/, '');
     if (!args[i].startsWith('--') || !ALLOWED[command].includes(name)) throw new Error(`Unsupported option for ${command}: ${args[i]}`);
@@ -59,7 +66,8 @@ export function parseArgs(args) {
   }
   if (command === 'relocate-files' && (!options.from || !options.to)) throw new Error('relocate-files requires --from and --to.');
   if (['show', 'recording', 'transcript', 'panopto-download'].includes(command) && !options.id) throw new Error(`${command} requires --id and a course selection.`);
-  if (['test-reviews', 'roster', ...OFFLINE_READ_COMMANDS].includes(command) && options.format && !['json', 'text'].includes(options.format)) throw new Error(`${command} --format must be json or text.`);
+  if (command !== 'transcript' && options.format && !['json', 'text'].includes(options.format)) throw new Error(`${command} --format must be json or text.`);
+  if (['brief', 'status', 'changes', 'recordings'].includes(command) && options.json && options.format === 'text') throw new Error('Choose --json or --format text.');
   if (options.format && !['json', 'text', 'srt', 'vtt'].includes(options.format)) throw new Error('--format must be json, text, srt or vtt.');
   if (options.limitRecordings && ['sync', 'check', 'refresh', 'download'].includes(command) && !options.panopto) throw new Error('--limit-recordings requires --panopto.');
   if (options.since && !/^\d+$/.test(options.since) && !Number.isFinite(Date.parse(options.since))) throw new Error('--since must be a change cursor or ISO timestamp.');

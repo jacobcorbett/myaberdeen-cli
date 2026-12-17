@@ -67,6 +67,7 @@ export async function downloadContentFile({ session, database, downloadRoot, cou
   if (/text\/html/i.test(result.contentType)) throw new Error('Blackboard returned an HTML viewer rather than a file; previous file record preserved.');
   const filename = safeFilename(filenameFromDisposition(result.disposition) || fileMetadata.fileName || item.title || item.name || item.id);
   const incomingHash = sha256(result.body);
+  const reused = target => previous?.local_path !== target || previous?.sha256 !== incomingHash;
   const record = target => {
     database.upsertFile({ courseId: course.id, contentId: item.id, title: filename, sourceUrl, localPath: target, sha256: incomingHash, byteSize: result.body.length });
     database.setFileValidators?.(course.id, item.id, result);
@@ -74,7 +75,7 @@ export async function downloadContentFile({ session, database, downloadRoot, cou
   const canonical = database.findLocalFileByHash(incomingHash, canonicalCourseCode || baseCourseCode(course.courseId || course.externalId || course.id, config));
   if (canonical?.path && fileMatches(canonical.path, incomingHash)) {
     record(canonical.path);
-    return { downloaded: false, unchanged: true, deduplicated: true, path: canonical.path, bytes: result.body.length };
+    return { downloaded: false, unchanged: true, deduplicated: true, reused: reused(canonical.path), path: canonical.path, bytes: result.body.length };
   }
   const directory = path.join(downloadRoot, safeFilename(termName || 'No term'), safeFilename(course.courseId || course.externalId || course.id));
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -87,7 +88,7 @@ export async function downloadContentFile({ session, database, downloadRoot, cou
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const written = atomicWrite(target, result.body);
   record(target);
-  return { downloaded: written, unchanged: !written, path: target, bytes: result.body.length };
+  return { downloaded: written, unchanged: !written, reused: !written && reused(target), path: target, bytes: result.body.length };
 }
 
 function sha256(buffer) {

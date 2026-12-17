@@ -10,7 +10,7 @@ export function allowedMediaUrl(value) {
     || !(url.origin === PANOPTO_ORIGIN || url.hostname === 'download.cdn.cloud.panopto.eu' || /^[a-z0-9-]+\.cloudfront\.net$/i.test(url.hostname))) throw new Error('Panopto returned an unsupported media host. No credentials were forwarded.');
   return url;
 }
-export async function downloadRecording({ client, database, config, courseId, id, signal, dryRun = false, maxBytes = 2 * 1024 ** 3, fetchImpl = fetch }) {
+export async function downloadRecording({ client, database, config, courseId, id, signal, dryRun = false, maxBytes = 2 * 1024 ** 3, fetchImpl = fetch, onProgress = () => {} }) {
   id = recordingId(id);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('--max-bytes must be a positive integer.');
   const { record, downloadUrl } = await client.recording(id);
@@ -45,6 +45,10 @@ export async function downloadRecording({ client, database, config, courseId, id
     const length = Number(response.headers.get('content-length'));
     if (Number.isFinite(length) && length > maxBytes) throw new Error('Recording exceeds --max-bytes; download was not saved.');
     handle = await fs.promises.open(temporary, 'wx', 0o600);
+    const mib = 1024 ** 2;
+    const total = Number.isFinite(length) && length > 0 ? ` of ${(length / mib).toFixed(1)} MiB` : '';
+    let nextUpdate = 16 * mib;
+    onProgress('Downloading recording…');
     const hash = crypto.createHash('sha256'); let bytes = 0, prefix = Buffer.alloc(0);
     for await (const chunk of response.body) {
       throwIfAborted(signal); bytes += chunk.length;
@@ -52,6 +56,10 @@ export async function downloadRecording({ client, database, config, courseId, id
       if (prefix.length < 512) prefix = Buffer.concat([prefix, Buffer.from(chunk).subarray(0, 512 - prefix.length)]);
       if (/^\s*(?:<!doctype|<html|<head|<body|\{\s*")/i.test(prefix.toString('utf8'))) throw new Error('Panopto returned an HTML or JSON error instead of media.');
       hash.update(chunk); await handle.writeFile(chunk);
+      if (bytes >= nextUpdate) {
+        onProgress(`Received ${(bytes / mib).toFixed(1)} MiB${total}`);
+        nextUpdate = bytes + 16 * mib;
+      }
     }
     if (!bytes || Number.isFinite(length) && length > 0 && bytes !== length) throw new Error('Panopto media download was incomplete.');
     await handle.sync(); await handle.close(); handle = null;
@@ -63,6 +71,7 @@ export async function downloadRecording({ client, database, config, courseId, id
       else { fs.renameSync(target, `${target}.corrupt-${crypto.randomUUID()}`); fs.renameSync(temporary, target); }
     } else fs.renameSync(temporary, target);
     database.db.prepare('INSERT OR REPLACE INTO recording_assets VALUES(?,?,?,?,?,?,?)').run(courseId, id, 'video', sha256, target, bytes, new Date().toISOString());
+    onProgress(`Recording saved · ${bytes} bytes`);
     return { id, kind: 'video', path: target, sha256, bytes };
   } finally {
     await handle?.close();

@@ -51,7 +51,7 @@ export function formatDuration(seconds) {
   const pad = n => String(n).padStart(2, '0');
   return hours ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${minutes}:${pad(secs)}`;
 }
-function clock(seconds, separator = '.') {
+export function clock(seconds, separator = '.') {
   const ms = Math.round(seconds * 1000);
   return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}${separator}${String(ms % 1000).padStart(3, '0')}`;
 }

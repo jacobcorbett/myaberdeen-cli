@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline/promises';
 import { atomicWrite, throwIfAborted } from './io.js';
 import { courseCode, normaliseAvailability } from './api.js';
 import { requireVault, expandHome } from './config.js';
+import { clean } from './terminal.js';
 
 export async function setup(config, courses, options = {}, { ask, log = console.log, signal } = {}) {
   if (!courses.length) throw new Error('No course memberships were returned. No configuration was changed.');
@@ -21,8 +22,8 @@ export async function setup(config, courses, options = {}, { ask, log = console.
     let selected;
     if (interactive) {
       log('Choose the courses to include in --active. Memberships may include old courses; check the term.');
-      courses.forEach((c, i) => log(`${i + 1}. ${courseCode(c)} — ${c.name || ''} (${c.term_name || 'term unknown'})${normaliseAvailability(c) === 0 ? ' [unavailable]' : ''}`));
-      if (Array.isArray(settings.profiles?.current)) log(`Current selection: ${settings.profiles.current.join(', ')}`);
+      courses.forEach((c, i) => log(clean(`${i + 1}. ${courseCode(c)} — ${c.name || ''} (${c.term_name || 'term unknown'})${normaliseAvailability(c) === 0 ? ' [unavailable]' : ''}`)));
+      if (Array.isArray(settings.profiles?.current)) log(`Current selection: ${clean(settings.profiles.current.join(', '))}`);
       while (!selected) {
         const answer = await ask('Course numbers, separated by commas (blank cancels): ');
         if (typeof answer !== 'string') throw new Error('Setup input ended; configuration unchanged.');
@@ -41,22 +42,10 @@ export async function setup(config, courses, options = {}, { ask, log = console.
         return matches[0];
       });
     }
-    let vault = options.vault;
-    while (true) {
-      if (interactive && vault === undefined) {
-        const answer = await ask('Optional Obsidian vault path (must contain Uni; blank keeps the existing setting or skips): ');
-        if (typeof answer !== 'string') throw new Error('Setup input ended; configuration unchanged.');
-        vault = answer.trim() || undefined;
-      }
-      if (vault === undefined) break;
-      try {
-        const expanded = normaliseInputPath(vault);
-        requireVault({ vaultRoot: expanded });
-        settings.vaultRoot = expanded; break;
-      } catch (error) {
-        if (!interactive || options.vault !== undefined) throw error;
-        log(error.message); vault = undefined;
-      }
+    if (options.vault !== undefined) {
+      const expanded = normaliseInputPath(options.vault);
+      requireVault({ vaultRoot: expanded });
+      settings.vaultRoot = expanded;
     }
     if (options.academicStartYear !== undefined) settings.academicStartYear = options.academicStartYear;
     settings.profiles = { ...settings.profiles, current: [...new Set(selected.map(c => c.id))] };
@@ -64,9 +53,9 @@ export async function setup(config, courses, options = {}, { ask, log = console.
     const current = fs.existsSync(config.configPath) ? fs.readFileSync(config.configPath, 'utf8') : null;
     if (current !== before) throw new Error('Configuration changed during setup. Run setup again to preserve those changes.');
     atomicWrite(config.configPath, JSON.stringify(settings, null, 2) + '\n');
-    log(`Saved ${settings.profiles.current.length} current courses to ${config.configPath}.`);
+    log(`Saved ${settings.profiles.current.length} current courses to ${clean(config.configPath)}.`);
+    log('Run myab paths and confirm downloadDir is private and unsynced. Even metadata checks export course records.');
     log('Next: myab check --active (metadata), then myab refresh --active (downloads too).');
-    if (!settings.vaultRoot && !config.vaultRoot) log('Obsidian integration is disabled. Normal archive commands work without a vault.');
   } finally { reader?.close(); }
 }
 

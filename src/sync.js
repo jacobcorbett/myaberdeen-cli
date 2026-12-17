@@ -9,7 +9,7 @@ import { fingerprint, throwIfAborted, safeMessage } from './io.js';
 export async function syncArchive({ session, database, config, courseQuery, selectedIds, resumeFrom, limitCourses, limitFiles, downloadFiles = false, includeVideos = false, deep = false, roster = false, signal, onProgress = () => {} }) {
   const runId = database.startRun();
   const stats = { courses: 0, selected: 0, inaccessible: 0, downloaded: 0, notModified: 0, unchanged: 0, deferredFiles: 0 };
-  let courses;
+  let courses, reused = 0;
   try {
     const { user, memberships, terms } = await getAccountOverview(session);
     database.setMeta('user_id', user.id);
@@ -22,10 +22,10 @@ export async function syncArchive({ session, database, config, courseQuery, sele
     }
     stats.selected = courses.length;
     database.setScope(runId, courses, { downloadFiles, includeVideos, deep, roster, limitFiles: limitFiles || null });
-    onProgress(`Selected ${courses.length}: ${courses.map(c => `${courseCode(c)} — ${c.name || ''}`).join('; ')}`);
     const budget = { remaining: limitFiles ?? Infinity };
-    for (const membership of courses) {
+    for (const [index, membership] of courses.entries()) {
       throwIfAborted(signal);
+      onProgress(`Course ${index + 1}/${courses.length} · ${courseCode(membership)} · Checking metadata`);
       const before = errorCount(database, runId);
       let course;
       try { course = await session.getJson(`/learn/api/v1/courses/${encodeURIComponent(membership.id)}`); }
@@ -37,7 +37,6 @@ export async function syncArchive({ session, database, config, courseQuery, sele
         database.courseResult(runId, membership.id, unavailable ? 'inaccessible' : 'partial');
         if (unavailable) stats.inaccessible++;
         for (const section of ['content', 'announcements', 'grades', 'schedule', 'messages', 'discussions', 'assessment-reviews', ...(roster ? ['roster'] : [])]) database.finishSection(runId, membership.id, section, unavailable ? 'unavailable' : 'partial');
-        onProgress(`Could not access ${courseCode(membership)}: ${safeMessage(error)}`);
         continue;
       }
       const termName = termNames.get(course.termId) || null;
@@ -46,10 +45,9 @@ export async function syncArchive({ session, database, config, courseQuery, sele
         database.recordSyncError(runId, course.id, 'course', new Error('Course is marked unavailable by Blackboard.'));
         for (const section of ['content', 'announcements', 'grades', 'schedule', 'messages', 'discussions', 'assessment-reviews', ...(roster ? ['roster'] : [])]) database.finishSection(runId, course.id, section, 'unavailable');
         database.courseResult(runId, course.id, 'inaccessible'); stats.inaccessible++;
-        onProgress(`Unavailable: ${courseCode(course)} — ${course.name || ''}`); continue;
+        continue;
       }
-      onProgress(`Syncing ${courseCode(course)} — ${course.name || ''}`);
-      const context = { session, database, config, course, termName, runId, deep, signal, onProgress };
+      const context = { session, database, config, course, termName, runId, deep, signal };
       if (roster) await section(context, 'roster', () => syncRoster(context));
       const content = await section(context, 'content', () => syncContent(context), { forums: [] });
       await section(context, 'announcements', async () => {
@@ -80,6 +78,7 @@ export async function syncArchive({ session, database, config, courseQuery, sele
           WHERE c.course_id=? AND r.last_seen_run=?
           ORDER BY COALESCE(checks.last_run,0), CASE WHEN f.sha256 IS NULL OR f.local_path IS NULL THEN 0 ELSE 1 END, COALESCE(f.checked_at,''), c.content_id`).all(course.id, runId);
         const completed = new Set(resumeFrom ? database.db.prepare("SELECT content_id FROM file_checks WHERE run_id=? AND course_id=? AND status='completed'").all(resumeFrom, course.id).map(row => row.content_id) : []);
+        let attempted = 0;
         for (const candidate of candidates) {
           throwIfAborted(signal);
           const item = JSON.parse(candidate.json);
@@ -87,17 +86,20 @@ export async function syncArchive({ session, database, config, courseQuery, sele
           if (completed.has(item.id)) { database.db.prepare("INSERT OR REPLACE INTO file_checks VALUES(?,?,?,'completed')").run(runId, course.id, item.id); continue; }
           if (budget.remaining <= 0) { stats.deferredFiles++; continue; }
           budget.remaining--;
+          onProgress(`File ${++attempted} · Checking ${item.title || item.id}`);
           try {
             const result = await downloadContentFile({ session, database, downloadRoot: config.downloadDir, course, termName, item, canonicalCourseCode: baseCourseCode(course.courseId || course.id, config) });
             database.db.prepare("INSERT OR REPLACE INTO file_checks VALUES(?,?,?,'completed')").run(runId, course.id, item.id);
             if (result.notModified) stats.notModified++;
             else if (result.downloaded) stats.downloaded++;
-            else stats.unchanged++;
+            else {
+              stats.unchanged++;
+              if (result.reused) reused++;
+            }
           } catch (error) {
             fatal(error, signal);
             database.db.prepare("INSERT OR REPLACE INTO file_checks VALUES(?,?,?,'failed')").run(runId, course.id, item.id);
             database.recordSyncError(runId, course.id, 'file-download', new Error(`${item.id}: ${safeMessage(error)}`));
-            onProgress(`Could not download ${item.title || item.id}: ${safeMessage(error)}`);
           }
         }
         if (stats.deferredFiles > deferredBefore) database.finishSection(runId, course.id, 'files', 'limited');
@@ -110,6 +112,8 @@ export async function syncArchive({ session, database, config, courseQuery, sele
     const status = errors ? 'partial' : stats.deferredFiles ? 'limited' : 'completed';
     database.db.prepare('UPDATE sync_runs SET metrics_json=? WHERE id=?').run(JSON.stringify({ ...stats, ...session.stats }), runId);
     database.finishRun(runId, status, stats.courses);
+    onProgress(`Blackboard ${status} · ${stats.courses}/${stats.selected} courses processed` +
+      (downloadFiles ? ` · ${stats.downloaded} downloaded · ${reused} reused · ${stats.notModified + stats.unchanged - reused} unchanged · ${stats.deferredFiles} deferred` : ''));
     return { ...stats, runId, courseIds: courses.map(c => c.id), errors, status, network: session.stats || {} };
   } catch (error) {
     const status = signal?.aborted ? 'cancelled' : error instanceof AuthenticationRequiredError ? 'authentication-required' : 'failed';
@@ -122,7 +126,7 @@ function fatal(error, signal) { throwIfAborted(signal); if (error instanceof Aut
 function errorCount(database, runId) { return database.db.prepare('SELECT COUNT(*) n FROM sync_errors WHERE run_id=?').get(runId).n; }
 function pages(ctx, suffix) { return getAllPages(ctx.session, `/learn/api/v1/courses/${encodeURIComponent(ctx.course.id)}${suffix}`, { signal: ctx.signal }); }
 async function section(ctx, name, operation, fallback, incomplete = false) {
-  const { database, runId, course, signal, onProgress } = ctx;
+  const { database, runId, course, signal } = ctx;
   throwIfAborted(signal);
   const before = errorCount(database, runId);
   database.finishSection(runId, course.id, name, 'running');
@@ -135,7 +139,6 @@ async function section(ctx, name, operation, fallback, incomplete = false) {
     database.finishSection(runId, course.id, name, error instanceof AuthenticationRequiredError ? 'authentication-required' : signal?.aborted ? 'cancelled' : error.status === 403 ? 'unavailable' : 'partial');
     fatal(error, signal);
     database.recordSyncError(runId, course.id, name, error);
-    onProgress(`Could not archive ${name}: ${safeMessage(error)}`);
     return fallback;
   }
 }

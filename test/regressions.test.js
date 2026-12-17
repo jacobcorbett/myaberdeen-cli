@@ -83,7 +83,11 @@ test('failed embedded downloads consume the budget and produce a partial run', a
       return { results: [] };
     }
   };
-  const result = await syncArchive({ session, database, config: { baseUrl, downloadDir: dir }, downloadFiles: true, limitFiles: 1 });
+  const messages = [];
+  const result = await syncArchive({ session, database, config: { baseUrl, downloadDir: dir }, downloadFiles: true, limitFiles: 1, onProgress: message => messages.push(message) });
+  assert.match(messages[0], /Course 1\/1/);
+  assert.ok(messages.some(message => message.startsWith('File 1')));
+  assert.match(messages.at(-1), /partial.*1 deferred/);
   assert.equal(attempts, 1);
   assert.equal(result.status, 'partial');
   assert.equal(result.errors, 1);
