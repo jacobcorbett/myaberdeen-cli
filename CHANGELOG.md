@@ -10,7 +10,7 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 - Honour owner-enabled squash auto-merge requests after required CI and review gates pass, using the owner credential without weakening protected-ref rules.
 
-- Raise the supported Node minimum and portable runtime pin to security patch 26.13.1; source installations on 26.13.0 must update Node.
+- Raise the source minimum and portable build pin to Node 26.15.0. Update older Node 26 installations before running from source.
 
 ### Added
 

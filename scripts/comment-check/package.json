@@ -1,0 +1,7 @@
+{
+  "name": "repo-starter-comment-check",
+  "private": true,
+  "dependencies": {
+    "acorn": "8.15.0"
+  }
+}

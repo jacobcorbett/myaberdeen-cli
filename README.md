@@ -57,7 +57,7 @@ Here `myab` means the installed command. In an extracted portable folder, use `.
 | Linux x64 | `linux-x64.tar.gz` | `./myab help` |
 | Windows x64 | `windows-x64.zip` | `.\myab.cmd help` |
 
-Read the [installation guide](docs/installation.md) for checksum verification, OS security prompts, source installation and updates. Source installs require Node **26.13.1 or newer within Node 26**. Refreshes run on demand; the CLI does not install a background schedule.
+Read the [installation guide](docs/installation.md) for checksum verification, OS security prompts, source installation and updates. Source installs require Node **26.15.0 or newer within Node 26**. Refreshes run on demand; the CLI does not install a background schedule.
 
 To include Blackboard video attachments in a file download, run `myab download --course CODE --include-videos`. See [file downloads](docs/usage.md#incremental-behaviour-and-integrity).
 

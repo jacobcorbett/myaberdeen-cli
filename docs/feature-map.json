@@ -1,0 +1,50 @@
+[
+  {
+    "id": "login-and-setup",
+    "code": ["src/browser.js", "src/config.js", "src/setup.js"],
+    "tests": ["test/authentication.test.js", "test/setup.test.js"],
+    "docs": ["docs/authentication.md", "docs/installation.md"]
+  },
+  {
+    "id": "archive-refresh",
+    "code": ["src/api.js", "src/sync.js", "src/database.js", "src/archive-state.js"],
+    "tests": ["test/core.test.js", "test/reliability-032.test.js"],
+    "docs": ["docs/usage.md"]
+  },
+  {
+    "id": "offline-reading",
+    "code": ["src/offline-reading.js", "src/extract.js", "src/content-history.js"],
+    "tests": ["test/offline-reading.test.js", "test/extract.test.js", "test/content-history.test.js"],
+    "docs": ["docs/usage.md"]
+  },
+  {
+    "id": "course-records",
+    "code": ["src/roster.js", "src/assessment-reviews.js"],
+    "tests": ["test/roster.test.js", "test/assessment-reviews.test.js"],
+    "docs": ["docs/usage.md"]
+  },
+  {
+    "id": "downloads",
+    "code": ["src/downloads.js", "src/course-paths.js"],
+    "tests": ["test/regressions.test.js", "test/reliability-032.test.js"],
+    "docs": ["docs/usage.md"]
+  },
+  {
+    "id": "recordings",
+    "code": ["src/panopto-browser.js", "src/panopto-sync.js", "src/panopto-download.js", "src/panopto-data.js"],
+    "tests": ["test/panopto.test.js"],
+    "docs": ["docs/panopto.md"]
+  },
+  {
+    "id": "vault-export",
+    "code": ["src/export.js", "src/merge.js"],
+    "tests": ["test/export.test.js", "test/merge.test.js"],
+    "docs": ["docs/obsidian.md"]
+  },
+  {
+    "id": "node-runtime",
+    "code": ["src/runtime-policy.js", "scripts/audit-runtime.mjs", "scripts/check-runtime.mjs"],
+    "tests": ["test/runtime-policy.test.js"],
+    "docs": ["docs/development.md", "SECURITY.md"]
+  }
+]
