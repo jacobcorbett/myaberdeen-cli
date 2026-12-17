@@ -13,7 +13,7 @@ Use `myab` for read-only Blackboard access and a local SQLite/file archive. Univ
 
 ## Explore without an account
 
-Use `myab demo` for an offline guided tour of synthetic course files, a timestamped lecture search and the change feed. Press Enter to continue or type `q` to quit. Redirected input or output shows all steps without prompts. The demo never reads user configuration or archive data and requires no Chrome or login. From a prepared source checkout, use `node src/cli.js demo` if `myab` is not linked. Never use demonstration output as evidence about real courses.
+Use `myab demo` for an offline guided tour of synthetic course files, a timestamped lecture search and the change feed. Press Enter to continue or type `q` to quit. Redirected input or output shows all steps without prompts. The demo never reads user configuration or archive data and requires no Chrome or login. From a prepared source checkout, use `node src/cli.ts demo` if `myab` is not linked. Never use demonstration output as evidence about real courses.
 
 Use `myab help` for grouped commands and `myab recordings --help` or `myab help recordings` for individual options. `myab completion <shell>` prints a static script for bash, zsh, fish or powershell. See `docs/usage.md` for loading instructions. Do not edit shell profiles without a request.
 
@@ -23,7 +23,7 @@ Use `myab help` for grouped commands and `myab recordings --help` or `myab help 
 
 For a future compatible release, choose the matching asset at https://github.com/jacobcorbett/myaberdeen-cli/releases/latest. Supported targets are `macos-arm64` (Apple Silicon), `linux-x64` or `windows-x64`. Intel Macs are not supported. Verify the adjacent SHA-256 and extract the entire folder. Inspect `BUILD.json` for the revision and bundled `node` version before running anything. A local build and a published release can share a version number. System Node updates leave the bundled runtime unchanged. Require Node 26.15.0 or newer within Node 26. Check that `help` lists the relevant commands. Run `./myab` (macOS/Linux) or `.\myab.cmd` (Windows). Keep `lib/` beside the launcher; add the bundle directory to PATH rather than linking only the launcher. Chrome is required for live access. Optional extractors are separate.
 
-The bundle contains `BUILD.json`, `lib/app/README.md`, `lib/app/config.example.json` and this skill under `lib/app/skills/myaberdeen-cli/`. Follow sign-in, configuration and scoped-operation guidance below. Node/npm/Git are only needed for the source route. Bundles are unsigned/not notarised; Windows state relies on inherited user-directory ACLs.
+The launcher uses the bundled Node runtime and compiled `lib/app/src/cli.js`. The bundle contains `BUILD.json`, `lib/app/README.md`, `lib/app/config.example.json` and this skill under `lib/app/skills/myaberdeen-cli/`. Follow sign-in, configuration and scoped-operation guidance below. System Node, npm and Git are only needed for the source route. Bundles are unsigned/not notarised. Windows state relies on inherited user-directory ACLs.
 
 For a portable update, download and verify the new matching archive, extract it separately, check the new launcher with `help` and `doctor`, and update PATH. Preserve external private state. Refresh copied skills or repoint links into the new bundle. Do not apply the Git update procedure to an extracted bundle. Report its `BUILD.json` version and revision.
 
@@ -46,7 +46,7 @@ myab demo
 myab doctor
 ```
 
-If GitHub requires authentication, use the user's existing GitHub access; never request credentials in chat. If npm's global prefix is not writable, use a user-owned prefix or run `node /absolute/path/to/myaberdeen-cli/src/cli.js` instead of using sudo. Keep the checkout because `npm link` points into it.
+If GitHub requires authentication, use the user's existing GitHub access; never request credentials in chat. If npm's global prefix is not writable, use a user-owned prefix or run `node /absolute/path/to/myaberdeen-cli/src/cli.ts` instead of using sudo. Keep the checkout because `npm link` points into it.
 
 Before sign-in, explain the risks in `docs/authentication.md`. `myab login` opens a dedicated Chrome profile and persists session-only cookies, including identity-provider cookies, on disk for up to seven days. Provider expiry still applies. OS keychain protection is reduced. Never share or sync the profile. Deleting the dedicated profile stops local reuse but does not revoke copied sessions. Let the user complete SSO/MFA; choosing “Stay signed in” allows remembered SSO. Normal live reads then run headlessly. Do not install an extra Playwright browser: this project uses `playwright-core` and installed Chrome. `MYAB_CHROME` can override its executable.
 

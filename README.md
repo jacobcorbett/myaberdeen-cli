@@ -33,10 +33,10 @@ Use Git, npm and **Node 26.15.0 or newer within Node 26**. From the [source chec
 
 ```sh
 npm ci
-node src/cli.js demo
+node src/cli.ts demo
 ```
 
-Run `npm link` to use `myab` or substitute `node src/cli.js` below.
+Node runs the TypeScript source directly. Run `npm link` to use `myab` or substitute `node src/cli.ts` below.
 
 A [portable build from this revision](docs/installation.md#download-a-portable-release) also supports these commands. Extract the whole folder and use `./myab` on Apple Silicon macOS or Linux x64, or `.\myab.cmd` on Windows x64.
 

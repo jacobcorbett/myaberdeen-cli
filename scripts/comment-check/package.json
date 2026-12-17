@@ -1,6 +1,7 @@
 {
   "name": "repo-starter-comment-check",
   "private": true,
+  "type": "module",
   "dependencies": {
     "acorn": "8.15.0"
   }

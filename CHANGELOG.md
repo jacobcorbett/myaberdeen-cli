@@ -8,6 +8,7 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 ### Fixed
 
+- Resume checks the exact saved course IDs and stops if a remaining course is unavailable. It can no longer substitute a partial match.
 - Honour owner-enabled squash auto-merge requests after required CI and review gates pass, using the owner credential without weakening protected-ref rules.
 
 - Raise the source minimum and portable build pin to Node 26.15.0. Update older Node 26 installations before running from source.
@@ -28,6 +29,7 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 ### Changed
 
+- Source installs now run TypeScript directly with `node src/cli.ts`. If you linked `myab`, rerun `npm link` after `npm ci` to update the launcher. Portable commands are unchanged.
 - Guided `myab setup` now asks only for current courses. Existing vault settings are preserved. To configure Obsidian explicitly, pass `--vault PATH` during setup or set `vaultRoot` or `MYAB_VAULT`.
 - Sync and download progress goes to interactive standard error. Redirected output stays plain and `NO_COLOR` disables terminal colours.
 - New portable builds include the local demo assets. Use source until a compatible release ships. The published v0.7.0 still bundles Node 26.13.1.

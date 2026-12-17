@@ -41,14 +41,15 @@ Development requires Git, npm and Node 26.15.0 or newer within Node 26; use the 
 
 ```sh
 npm ci
+npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
 npm run check
 npm run audit:security
 git diff --check
 ```
 
-`npm run check` runs the syntax check, ESLint and the test suite. Use `npm run lint` to run ESLint alone and `npm run coverage` to see test coverage for `src/`.
+`npm run check` runs the strict TypeScript check, ESLint and the test suite. Use `npm run lint` to run ESLint alone and `npm run coverage` to see test coverage for `src/`.
 
-Before opening a PR, run the [repository checks](docs/development.md#repository-checks) with Python 3.10 or newer.
+Before opening a PR, stage new files and run the [repository checks](docs/development.md#repository-checks) against the PR base. Use `upstream/main` as the base when working from a fork.
 
 For packaging or launcher changes, also build and test an extracted portable package:
 

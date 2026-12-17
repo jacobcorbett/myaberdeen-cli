@@ -17,7 +17,7 @@ npm link
 myab help
 ```
 
-Keep the checkout in place because `npm link` points to it. If you cannot write to the global npm directory, skip the link and run `node src/cli.js help` from the checkout, replacing `help` with the desired command. Run `myab demo` to explore a fictional course offline. For real courses, continue to [sign-in and course selection](#sign-in-and-course-selection).
+Node runs the TypeScript entry point directly. Keep the checkout in place because `npm link` points to it. If you cannot write to the global npm directory, skip the link and run `node src/cli.ts help` from the checkout, replacing `help` with the desired command. Run `myab demo` to explore a fictional course offline. For real courses, continue to [sign-in and course selection](#sign-in-and-course-selection).
 
 ## Download a portable release
 
@@ -29,7 +29,7 @@ These steps apply to a [development build from this revision](development.md#bui
 | Linux x64 | `linux-x64.tar.gz` | `./myab help` |
 | Windows x64 | `windows-x64.zip` | `.\myab.cmd help` |
 
-**The bundle includes Node. You do not need npm.** Download the matching `.sha256` file alongside the archive. In that directory, replace `ARCHIVE` with the full filename including `.zip` or `.tar.gz`.
+**The bundle includes Node. You do not need npm.** The launcher runs the compiled entry point at `lib/app/src/cli.js`. Download the matching `.sha256` file alongside the archive. In that directory, replace `ARCHIVE` with the full filename including `.zip` or `.tar.gz`.
 
 | System | Verify before extracting |
 | --- | --- |
@@ -66,7 +66,7 @@ Guided setup asks only for courses. Earlier releases may offer a vault prompt, w
 
 ## Update a portable installation
 
-Until a compatible replacement ships, use the [source instructions](#install-from-source-and-sign-in). Remove the old bundle from `PATH` or use `node src/cli.js` in the checkout to avoid launching it by mistake.
+Until a compatible replacement ships, use the [source instructions](#install-from-source-and-sign-in). Remove the old bundle from `PATH` or use `node src/cli.ts` in the checkout to avoid launching it by mistake.
 
 When a replacement ships, download and verify it as above. Extract it into a **new folder**, run that folder's launcher with `help` and `doctor`, then update `PATH`. Confirm `myab version` matches the new release and `myab help` lists the expected commands. Preserve the external profile, settings and archive. Refresh copied skills or repoint links to the new `lib/app/skills/myaberdeen-cli/`. Git and npm update commands apply only to source checkouts.
 

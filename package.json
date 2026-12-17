@@ -5,16 +5,17 @@
   "description": "Terminal-native, read-only MyAberdeen archive client",
   "type": "module",
   "bin": {
-    "myab": "./src/cli.js"
+    "myab": "./src/cli.ts"
   },
   "scripts": {
-    "test": "node scripts/check-runtime.mjs && node --test",
-    "lint": "node scripts/check-runtime.mjs --dev && eslint .",
-    "coverage": "node scripts/check-runtime.mjs && node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include-all",
-    "check": "node scripts/check.mjs && eslint . && node --test",
-    "build:release": "node scripts/build-release.mjs",
-    "smoke:release": "node scripts/smoke-release.mjs",
-    "audit:security": "npm audit --omit=dev --audit-level=low && node scripts/audit-runtime.mjs"
+    "test": "node scripts/check-runtime.ts --dev && node --test",
+    "lint": "node scripts/check-runtime.ts --dev && eslint --flag unstable_native_nodejs_ts_config .",
+    "coverage": "node scripts/check-runtime.ts --dev && node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include-all",
+    "check": "npm run typecheck && npm run lint && node --test",
+    "build:release": "node scripts/check-runtime.ts --dev && node scripts/build-release.ts",
+    "smoke:release": "node scripts/smoke-release.ts",
+    "audit:security": "npm audit --omit=dev --audit-level=low && node scripts/audit-runtime.ts",
+    "typecheck": "node scripts/check.ts && tsc --noEmit"
   },
   "engines": {
     "node": ">=26.15.0 <27"
@@ -26,7 +27,11 @@
   "license": "MIT",
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@napi-rs/canvas": "1.2.1",
+    "@types/node": "26.6.12",
     "eslint": "10.13.0",
-    "globals": "17.13.0"
+    "globals": "17.13.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0"
   }
 }
