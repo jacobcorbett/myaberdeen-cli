@@ -19,6 +19,7 @@ jobs:
           check-latest: true
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
       - run: npm run check
 
   security:
@@ -35,12 +36,12 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm run audit:security
-      - run: python3 scripts/repo_starter.py check .
+      - run: node scripts/repo-starter.ts check .
       - run: npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
-      - name: Check new JavaScript and Python comments
+      - name: Check new source comments
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
-        run: python3 scripts/comment-check/check.py --base "$BASE"
-      - run: python3 scripts/test_repo_starter.py
-      - name: Compile README artwork script
-        run: python3 -m py_compile scripts/render-readme.py
+        run: node scripts/check-comments.ts --base "$BASE"
+      - run: node --test scripts/repo-starter.test.ts
+      - run: node --check scripts/render-readme.ts
+      - run: node scripts/readme-fixture.ts --check

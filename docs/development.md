@@ -8,8 +8,10 @@ Use Git, npm and Node **26.15.0 or newer within Node 26**. For the same runtime 
 
 ```sh
 npm ci
-npm run check     # runtime check, syntax check, ESLint, then the test suite
-npm run lint      # ESLint only (flat config in eslint.config.js)
+npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
+npm run check     # runtime check, strict TypeScript check, ESLint, then the test suite
+npm run typecheck # check source, scripts, tests and ESLint config without emitting files
+npm run lint      # ESLint only (flat config in eslint.config.ts)
 npm test          # test suite only
 npm run coverage  # tests with Node's built-in line/branch/function coverage for src/
 npm run audit:security
@@ -22,18 +24,22 @@ Dependabot checks npm dependencies and pinned GitHub Actions weekly, grouping mi
 
 ## Repository checks
 
-In a Git checkout, use Python 3.10 or later for the same repository checks as the security job. Run `python3 scripts/repo_starter.py check .` after staging new files. This project keeps the check command from Repo Starter and also checks tracked files against the repository's `.gitignore` rules. Keep the [feature map](feature-map.json) linked to tracked source files, tests and guides. The path checks cannot identify private content inside an ordinary file. Inspect the staged diff too.
+Run these checks from the Git checkout after `npm ci`. Stage new files first so Git can see additions and renames. Use the PR base revision in place of `origin/main` when appropriate, such as `upstream/main` in a fork.
 
-Prefer clear names and tests. Put explanations in documentation. The [Repo Starter](https://github.com/jacobcorbett/myaberdeen-cli/blob/main/scripts/comment-check/check.py) check rejects new comments in tracked `.js`, `.mjs`, `.cjs` and `.py` files. Existing comments, shebangs and Python docstrings are allowed. Stage new files before checking against the PR base.
+The TypeScript port of the Repo Starter checks validates the [feature map](feature-map.json) against tracked source files, tests and guides. It rejects unresolved merges, conflict markers, tracked runtime data and files covered by the repository's `.gitignore` rules. Inspect the staged diff too. Path checks cannot identify private content inside an ordinary file.
 
 ```sh
-npm ci --prefix scripts/comment-check --ignore-scripts
-python3 scripts/comment-check/check.py --base origin/main
-python3 scripts/test_repo_starter.py
-python3 -m py_compile scripts/render-readme.py
+node scripts/repo-starter.ts check .
+npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
+node scripts/check-comments.ts --base origin/main
+node --test scripts/repo-starter.test.ts
+node --check scripts/render-readme.ts
+node scripts/readme-fixture.ts --check
 ```
 
-For a required directive or licence, add its exact text including delimiters to `.comment-exceptions.json` at the repository root, for example `{"scripts/example.py":["# noqa: F401"]}`. Review exceptions alongside the code.
+Prefer clear names and tests. Put explanations in documentation. The comment check compares tracked files with the merge base. It rejects new comments in TypeScript (`.ts`, `.mts`, `.cts`, `.tsx`), JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`) and Python (`.py`). Existing comments can move with renamed files. Shebangs, strings and Python docstrings are allowed. Python files use the standard `tokenize` module from `python3` (3.10 or newer).
+
+For a required directive or licence, add its exact text including delimiters to `.comment-exceptions.json` at the repository root, for example `{"scripts/example.ts":["/*! Required licence notice */"]}`. Each entry allows one occurrence at that path. Review exceptions alongside the code.
 
 ## Build portable downloads yourself
 
@@ -41,6 +47,7 @@ From a source checkout with the supported Node version installed:
 
 ```sh
 npm ci
+npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
 npm run check
 npm run build:release
 npm run smoke:release
@@ -48,7 +55,9 @@ npm run smoke:release
 
 The build targets the current OS/CPU and downloads the matching official Node distribution for the exact version pinned in `.node-version` (26.15.0), independently of the build host version, verifying its published SHA-256. Internet access, npm and `tar` (macOS/Linux) or PowerShell (Windows) are required. Outputs go to ignored `dist/`.
 
-An explicit allowlist includes the application, operator skill, Markdown guides, feature map, selected artwork and fictional demo media, project MIT licence, security policy, contribution guide and dependency/runtime licences. It excludes private configuration, profiles and archive data. A local build can share a version number with a published release. Inspect `BUILD.json` for the source revision, dirty flag and bundled Node version.
+The source checkout runs `src/cli.ts` directly. The portable build compiles with `tsconfig.release.json` in a fresh temporary directory. It copies only allowlisted JavaScript modules into `lib/app/src/`. Both launchers use the bundled runtime and `lib/app/src/cli.js`.
+
+The allowlist also includes the operator skill, Markdown guides, feature map, selected artwork and fictional demo media, project MIT licence, security policy, contribution guide and dependency/runtime licences. It excludes private configuration, profiles and archive data. A local build can share a version number with a published release. Inspect `BUILD.json` for the source revision, dirty flag and bundled Node version.
 
 The smoke check verifies the archive checksum, extracts the archive into a temporary path containing spaces and exercises the actual launcher, bundled dependencies and SQLite with synthetic data. It compares the packaged guides, feature map and linked media with the source checkout. Repeat on each target platform before publishing.
 

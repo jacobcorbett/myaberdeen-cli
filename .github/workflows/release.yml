@@ -45,6 +45,7 @@ jobs:
           check-latest: true
           package-manager-cache: false
       - run: npm ci --ignore-scripts
+      - run: npm ci --prefix scripts/comment-check --ignore-scripts --no-audit
       - run: npm run check
       - run: npm run audit:security
       - run: npm run build:release

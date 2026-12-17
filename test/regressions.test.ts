@@ -1,0 +1,284 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import type { ContentItem, DownloadDatabase } from '../src/downloads.ts';
+import { embeddedFiles, downloadContentFile } from '../src/downloads.ts';
+import { BlackboardSession } from '../src/browser.ts';
+import { ArchiveDatabase } from '../src/database.ts';
+import { courseFromMembership, getAllPages, selectCourses } from '../src/api.ts';
+import { syncArchive } from '../src/sync.ts';
+
+const baseUrl = 'https://abdn.blackboard.com';
+const anchor = (href: string, metadata = '{&quot;linkName&quot;:&quot;Exercise.ipynb&quot;}') => `<a href="${href}" data-bbfile="${metadata}">file</a>`;
+
+test('embedded attachments decode attributes, deduplicate and exclude external/malformed links', () => {
+  const html = anchor('/bbcswebdav/xid-1') + anchor(`${baseUrl}/bbcswebdav/xid-1`) + anchor('https://example.com/bbcswebdav/xid-2') + anchor('/bbcswebdav/xid-3', 'invalid');
+  const items = embeddedFiles({ id: 'document', body: { rawText: html, displayText: html } }, baseUrl);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, 'Exercise.ipynb');
+  assert.equal(items[0].id, embeddedFiles({ id: 'document', body: { rawText: anchor('/bbcswebdav/xid-1') } }, baseUrl)[0].id);
+});
+
+test('nullable membership metadata does not block selection of another course', () => {
+  const one = { id: 'one', courseId: 'CS1000' };
+  const other = { id: 'other', termId: null, courseId: null, externalId: null, name: null,
+    isAvailable: null, availability: null, effectiveAvailability: { available: null, extra: true }, extra: null };
+  const courses = [{ course: one }, { courseMembership: { course: other } }]
+    .map(courseFromMembership).filter(course => course !== null);
+  assert.deepEqual(selectCourses(courses, 'one'), [one]);
+  assert.deepEqual(selectCourses(courses, 'other'), [{ id: 'other', effectiveAvailability: { extra: true }, extra: null }]);
+  assert.equal(other.termId, null);
+  assert.throws(() => courseFromMembership({ course: { id: 'invalid', termId: {} } }), /Unexpected Blackboard course/);
+});
+
+async function contentFixture(t: TestContext, items: ContentItem[]) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myab-metadata-'));
+  const database = new ArchiveDatabase(path.join(dir, 'test.sqlite'));
+  t.after(async () => {
+    database.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const attempts: string[] = [];
+  const session = {
+    getJson: async (route: string) => {
+      const pathname = new URL(route, baseUrl).pathname;
+      if (pathname.endsWith('/users/me')) return { id: 'user' };
+      if (pathname.endsWith('/memberships')) return { results: [{ course: { id: 'course' } }] };
+      if (pathname.endsWith('/courses/course')) return { id: 'course' };
+      if (pathname.endsWith('/contents/ROOT/children')) return { results: items };
+      return items.find(item => pathname.endsWith('/contents/' + item.id)) ?? { results: [] };
+    },
+    getBinary: async (route: string) => { attempts.push(route); throw new Error('Synthetic download failure'); }
+  };
+  return { attempts, options: { session, database, config: { baseUrl, downloadDir: dir }, courseQuery: ['course'], deep: true } };
+}
+
+test('unexpanded memberships cannot break a scoped sync or supply a course ID', async t => {
+  const { options } = await contentFixture(t, []);
+  const read = options.session.getJson;
+  const session = { getJson: async (route: string) => route.includes('/memberships?')
+    ? { results: [{ id: 'membership', course: null }, { id: 'nested', courseMembership: null }, { course: { id: 'course' } }] }
+    : read(route) };
+  assert.deepEqual((await syncArchive({ ...options, session })).courseIds, ['course']);
+  await assert.rejects(syncArchive({ ...options, session, courseQuery: ['membership'] }), /No course matched/);
+});
+
+test('saved selections never fall back to partial course matches or the whole account', async t => {
+  const { options } = await contentFixture(t, []);
+  for (const selectedIds of [['cour'], [], ['course', 'absent']]) {
+    await assert.rejects(syncArchive({ ...options, selectedIds }), /saved course selection/i);
+  }
+  assert.equal(options.database.db.prepare('SELECT COUNT(*) AS n FROM courses').get()?.n, 0);
+  assert.deepEqual((await syncArchive({ ...options, selectedIds: ['course'] })).courseIds, ['course']);
+});
+
+test('malformed attachment metadata keeps the previous candidate current until a complete refresh', async t => {
+  const document = { id: 'doc', body: { rawText: anchor('/bbcswebdav/one') } };
+  const id = embeddedFiles(document, baseUrl)[0].id;
+  const { options } = await contentFixture(t, [document]);
+  const { database } = options;
+  assert.equal((await syncArchive(options)).status, 'completed');
+  for (const metadata of ['{&quot;linkName&quot;:{}}', '{&quot;fileName&quot;:42}', 'null', 'invalid']) {
+    document.body.rawText = anchor('/bbcswebdav/one', metadata) + anchor('/bbcswebdav/two');
+    const result = await syncArchive(options);
+    assert.equal(result.status, 'partial');
+    assert.equal(database.sections('course').find(section => section.section === 'content')?.status, 'partial');
+    assert.equal(database.fileState('course', id).presence, 'current');
+    assert.equal(database.db.prepare('SELECT COUNT(*) AS n FROM file_candidates').get()?.n, 2);
+  }
+  document.body.rawText = anchor('https://example.invalid/bbcswebdav/one', 'invalid');
+  assert.equal((await syncArchive(options)).status, 'completed');
+  assert.equal(database.fileState('course', id).presence, 'historical');
+});
+
+test('malformed file metadata cannot exceed the attempt limit or consume excluded video slots', async t => {
+  const file = (id: string, mimeType: unknown, fileName: string) => ({
+    id, contentHandler: 'resource/x-bb-file', contentDetail: { 'resource/x-bb-file': { file: { mimeType, fileName } } }
+  });
+  const { options, attempts } = await contentFixture(t, [
+    file('a', 'video/mp4', 'clip'), file('b', {}, 'clip.mp4'), file('c', 'application/pdf', 'notes.pdf'),
+    file('d', {}, 'slides.pdf'), file('e', 123, 'more.pdf')
+  ]);
+  for (const expected of ['c', 'd', 'e']) {
+    const result = await syncArchive({ ...options, downloadFiles: true, limitFiles: 1 });
+    assert.equal(result.status, 'partial');
+    assert.equal(result.errors, 1);
+    assert.equal(result.deferredFiles, 2);
+    const checks = options.database.db.prepare('SELECT content_id, status FROM file_checks WHERE run_id=?').all(result.runId);
+    assert.deepEqual(checks.map(row => [row.content_id, row.status]), [[expected, 'failed']]);
+  }
+  assert.equal(attempts.length, 1);
+  assert.match(attempts[0], /\/file\/c\?/);
+});
+
+test('pagination rejects malformed items and counts before inferring completeness', async () => {
+  for (const payload of [{ results: [null] }, { results: [], paging: { count: 'two' } }, { results: [], paging: 1 }]) {
+    await assert.rejects(getAllPages({ getJson: async () => payload }, '/items'), /pagination/);
+  }
+});
+
+test('authenticated requests reject external origins before issuing requests', async () => {
+  const session = new BlackboardSession({ baseUrl });
+  await assert.rejects(session.getJson('https://example.com/private'), /outside/);
+  await assert.rejects(session.getBinary('//example.com/private'), /outside/);
+  session.captureXsrf({ url: () => 'https://example.com', headers: () => ({ 'x-blackboard-xsrf': 'external' }) });
+  assert.equal(session.xsrfToken, null);
+});
+
+test('403 remains an access error, requests do not follow redirects or retry implicitly', async () => {
+  const session = new BlackboardSession({ baseUrl });
+  session.xsrfToken = 'synthetic-test-token';
+  let calls = 0, disposed = false;
+  session.context = { request: { get: async (_, options) => {
+    calls++;
+    assert.equal(options.maxRedirects, 0);
+    return { status: () => 403, headers: () => ({}), ok: () => false, dispose: async () => { disposed = true; } };
+  } } };
+  await assert.rejects(session.getJson('/course'), /request failed \(403\)/);
+  assert.equal(calls, 1);
+  assert.equal(disposed, true);
+});
+
+test('downloads preserve previous versions and reject HTML without losing a good record', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myab-download-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const records: Parameters<DownloadDatabase['upsertFile']>[0][] = [];
+  const database: DownloadDatabase = { findLocalFileByHash: () => null, upsertFile: item => records.push(item) };
+  let body = 'version 1', contentType = 'application/pdf';
+  const session = { getBinary: async () => ({ body: Buffer.from(body), contentType }) };
+  const args = { session, database, downloadRoot: dir, course: { id: 'course' }, item: { id: 'file', title: 'slides.pdf' } };
+  const paths: string[] = [];
+  for (const value of ['version 1', 'version 2', 'version 3']) {
+    body = value;
+    paths.push((await downloadContentFile(args)).path);
+  }
+  assert.equal(new Set(paths).size, 3);
+  assert.equal(await fs.readFile(paths[1], 'utf8'), 'version 2');
+  contentType = 'text/html';
+  await assert.rejects(downloadContentFile(args), /HTML viewer/);
+  assert.equal(records.length, 3);
+});
+
+test('failed embedded downloads consume the budget and produce a partial run', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myab-sync-'));
+  const database = new ArchiveDatabase(path.join(dir, 'test.sqlite'));
+  t.after(async () => {
+    database.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  let attempts = 0;
+  const document = { id: 'doc', body: { rawText: anchor('/bbcswebdav/one') + anchor('/bbcswebdav/two') } };
+  const session = {
+    getBinary: async () => { attempts++; throw new Error('Synthetic download failure'); },
+    getJson: async (route: string) => {
+      const pathname = new URL(route, baseUrl).pathname;
+      if (pathname === '/learn/api/v1/users/me') return { id: 'user' };
+      if (pathname.endsWith('/memberships')) return { results: [{ course: { id: 'course' } }] };
+      if (pathname === '/learn/api/v1/courses/course') return { id: 'course' };
+      if (pathname.endsWith('/contents/ROOT/children')) return { results: [document] };
+      if (pathname.endsWith('/contents/doc')) return document;
+      return { results: [] };
+    }
+  };
+  const messages: string[] = [];
+  const result = await syncArchive({ session, database, config: { baseUrl, downloadDir: dir }, downloadFiles: true, limitFiles: 1, onProgress: message => messages.push(message) });
+  assert.match(messages[0], /Course 1\/1/);
+  assert.ok(messages.some(message => message.startsWith('File 1')));
+  assert.match(messages.at(-1) ?? '', /partial.*1 deferred/);
+  assert.equal(attempts, 1);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.errors, 1);
+  assert.equal(database.status().lastRun?.status, 'partial');
+});
+
+test('a mismatched detail retains the previous file and keeps the scoped refresh partial', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myab-scoped-'));
+  const database = new ArchiveDatabase(path.join(dir, 'test.sqlite'));
+  t.after(async () => {
+    database.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const course = { id: 'selected' };
+  const file = { id: 'file', title: 'Slides https://example.invalid/?token=synthetic', contentHandler: 'resource/x-bb-file' };
+  const messages: string[] = [];
+  const routes: string[] = [];
+  let mismatched = false;
+  const session = {
+    getJson: async (route: string) => {
+      const pathname = new URL(route, baseUrl).pathname;
+      routes.push(pathname);
+      if (pathname.endsWith('/users/me')) return { id: 'user' };
+      if (pathname.endsWith('/memberships')) return { results: [{ courseMembership: { course } }, { course: { id: 'other' } }] };
+      if (pathname.endsWith('/courses/selected')) return course;
+      if (pathname.endsWith('/contents/ROOT/children')) return { results: [{ id: 'file' }] };
+      if (pathname.endsWith('/contents/file')) return mismatched ? { id: 'wrong' } : file;
+      return { results: [] };
+    },
+    getBinary: async () => ({ body: Buffer.from('slides'), contentType: 'application/pdf' })
+  };
+  const options = { session, database, config: { baseUrl, downloadDir: dir }, selectedIds: [course.id], deep: true,
+    downloadFiles: true, onProgress: (message: string) => messages.push(message) };
+  assert.equal((await syncArchive(options)).status, 'completed');
+  mismatched = true;
+  const result = await syncArchive(options);
+  assert.equal(result.status, 'partial');
+  assert.deepEqual(result.courseIds, [course.id]);
+  assert.equal(routes.some(route => route.includes('/courses/other')), false);
+  assert.deepEqual(database.getContent(course.id, 'file'), file);
+  assert.equal(database.getContent(course.id, 'wrong'), null);
+  assert.equal(database.sections(course.id).find(section => section.section === 'content')?.status, 'partial');
+  assert.equal(database.sections(course.id).find(section => section.section === 'discussions')?.status, 'partial');
+  assert.ok(messages.some(message => message.includes('[URL redacted]')));
+  assert.ok(messages.every(message => !message.includes('synthetic')));
+  assert.equal('reused' in result, false);
+});
+
+test('CLI rejects invalid argument values without a stack trace', () => {
+  for (const args of [['sync', '--limit-files', '2junk'], ['sync', '--course', '--headed']]) {
+    const result = spawnSync(process.execPath, ['src/cli.ts', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Error:/m);
+    assert.doesNotMatch(result.stderr, /at parseArgs/);
+  }
+});
+
+test('redirects follow Blackboard hops but reject external destinations before sending headers', async () => {
+  const session = new BlackboardSession({ baseUrl });
+  session.xsrfToken = 'synthetic-test-token';
+  const calls: string[] = [];
+  session.context = { request: { get: async url => {
+    calls.push(url);
+    return { status: () => 302, headers: () => ({ location: calls.length === 1 ? '/second' : 'https://external.example/file' }), dispose: async () => {} };
+  } } };
+  await assert.rejects(session.getBinary('/first'), /outside/);
+  assert.deepEqual(calls, [`${baseUrl}/first`, `${baseUrl}/second`]);
+});
+
+test('Blackboard file-host redirects use an isolated client with no authentication headers', async () => {
+  const session = new BlackboardSession({ baseUrl });
+  session.xsrfToken = 'synthetic-test-token';
+  session.context = { request: { get: async () => ({ status: () => 302, headers: () => ({ location: 'https://alt-test.blackboard.com/file' }), dispose: async () => {} }) } };
+  session.fileRequest = { get: async (url, options) => {
+    assert.equal(url, 'https://alt-test.blackboard.com/file');
+    assert.deepEqual(options.headers, { Accept: '*/*' });
+    assert.equal(options.maxRedirects, 0);
+    return { status: () => 200, ok: () => true, body: async () => Buffer.from('file'), headers: () => ({}), url: () => url, dispose: async () => {} };
+  } };
+  const response = await session.getBinary('/attachment');
+  assert.ok(!response.notModified);
+  assert.equal(response.body.toString(), 'file');
+});
+
+test('transport errors do not expose signed URLs or request headers', async () => {
+  const session = new BlackboardSession({ baseUrl });
+  session.xsrfToken = 'synthetic-test-token';
+  session.context = { request: { get: async () => { throw new Error('secret-query-and-header'); } } };
+  await assert.rejects(session.getBinary('/file?signature=secret'), error => {
+    assert.ok(error instanceof Error);
+    assert.doesNotMatch(error.message, /secret|signature/);
+    return /transport failed/.test(error.message);
+  });
+});
