@@ -57,9 +57,24 @@ myab setup --course YOUR_COURSE_ID --course ANOTHER_COURSE_ID
 
 `myab paths` shows the local configuration file (normally `~/.local/share/myaberdeen-cli/config.json`). Manual configuration remains supported with `config.example.json`; replace its placeholder courses. Configuration is private and should not be committed. You can persist a download location with `"downloadDir": "~/Documents/MyAberdeen"` and a nonstandard Chrome executable with `"chromePath": "/path/to/chrome"` in that file. Relative JSON paths resolve beside the configuration file rather than the current shell directory. Environment overrides take precedence and retain normal shell-relative path behaviour. Chrome discovery also checks per-user macOS/Windows installations, Windows Program Files (x86), and `/opt/google/chrome/chrome`. Both `~/` and `~\` home prefixes are accepted. `doctor` and `paths` show resolved locations; malformed configuration reports its path, and `help`/`version` remain usable.
 
+Profiles treat each entry as an exact, case-sensitive internal course ID. A missing or ambiguous selection stops the operation. Use explicit `--course` for fragment searches. Resume always uses the remaining saved IDs and recovers only the requested run.
+
+Preview and sync use only expanded courses. A membership record’s own ID never identifies a course. For older profiles, an exact ID that collides with another course’s displayed code needs confirmation. A secondary external ID hidden by a displayed course code cannot override that exact ID. Explicit `--course` still accepts live external IDs and full codes without a profile declaration.
+
+An old profile string could be a missing ID or another course’s code. Check `myab courses --json` and rerun setup, or list confirmed full codes under the same profile name in `profileCodes`. Copy the strings exactly. Every declaration must also appear in `profiles`. Use an empty array to confirm that all entries are IDs. For example, this selects one exact ID and one unique course code, matched case-insensitively against the displayed code.
+
+```json
+{
+  "profiles": { "current": ["_12_1", "CS1000_27"] },
+  "profileCodes": { "current": ["CS1000_27"] }
+}
+```
+
+Setup writes `profileCodes.current` as an empty array when replacing the selection. It also saves a private account fingerprint in `currentProfileOwner`. This prevents `--active` from silently following a different login even when both students share a course. Keep separate settings for each account. Hand-written and older profiles lack this extra check until setup runs. A matching profile never proves ownership of an existing database. Older versions ignore this setting and may use fragment matches.
+
 ### Optional legacy Obsidian export
 
-Setup asks only for courses and preserves an existing vault setting. To configure the [legacy export](obsidian.md), pass `myab setup --vault "PATH"` and choose courses, or add `--vault "PATH"` to a complete explicit course selection. The directory must contain `Uni`. An invalid path leaves the configuration unchanged. Preview the merge with `myab merge-vault --active --dry-run`. Review potential duplicate removals before applying it and use `--keep-duplicates` to retain raw copies.
+Setup asks only for courses and preserves an existing vault setting. To configure the [legacy export](obsidian.md), pass `myab setup --vault "PATH"` and choose courses, or add `--vault "PATH"` to a complete explicit course selection. The directory must contain `Uni`. An invalid path leaves the configuration unchanged. Preview the merge with `myab merge-vault --active --dry-run`. The current source always retains raw files and archive paths. Existing commands can keep `--keep-duplicates`.
 
 The example deliberately omits `academicStartYear`: vault folders default to academic years such as `2026-27`. If you want “Year 1”, “Year 2”, etc., set your own start year with `myab setup --course YOUR_COURSE_ID --academic-start-year YYYY`. Existing start-year settings are preserved unless explicitly changed. Existing generated course directories are reused by their Blackboard course ID, including older `Unsorted` or mislabelled year folders, so the parser correction does not create duplicate notes. If multiple generated directories declare the same course, pin the intended folder with `courseDirectories` before merging.
 
@@ -88,9 +103,11 @@ myab show --course CS1000_27 --id <content-id>
 
 ## Incremental behaviour and integrity
 
+Grade updates are applied as a batch for each course. Missing, duplicate or unrepresentable grade IDs, conflicting account evidence and incomplete pages leave prior grades in place. Scores accept finite numbers and decimal strings, including zero. Missing, null or empty scores can be ungraded. Whitespace, invalid numbers and contradictory column identifiers make the section partial. A failed or sparse column lookup preserves compatible details from current and legacy columns, including titles, marks available, due dates and links to tests. Older grades with titles, due dates and marks available stored directly on the grade are also supported. A lookup that supplies only an identifier makes the section partial. New service errors and conflicting column or test identifiers leave the previous grade batch in place. A healthy refresh can replace an older cached error when the identities agree. Failed details are excluded from fallback. A column key can replace a primary grade key only when the column IDs agree. HTTP 206 or a Content-Range header cannot establish a complete JSON response. Advertised counts remain a lower bound even if later pages omit or reduce them. The CLI requests the next offset on the original route by counting received rows. It treats opaque continuation hints as a promise of another page and rejects conflicting explicit offsets. A referenced completed assessment that cannot be verified keeps its previous snapshot. Inspect the section status before treating results as current.
+
 Each refresh enumerates folders, including empty ones; parent timestamps are not assumed to reflect descendant changes. It compares meaningful metadata and fetches individual details when changed, incomplete or due for a deeper check (24 hours by default, configurable with `deepCheckHours`). `--deep` forces detail reconciliation.
 
-A failed detail request preserves the previous complete body. Recoverable folder failures do not prevent sibling traversal. Authentication expiry stops the run with exit 2; access denial remains distinct from an empty course. Rows absent from a **complete successful** section check become historical. Partial/unavailable checks never infer removal. Historical files and data are retained.
+A failed detail request, including a JSON reply reporting an error, preserves the previous complete body and is retried on the next check. Failed rows prevent the CLI from treating a collection as complete. Recoverable folder failures do not prevent sibling traversal. Authentication expiry stops the run with exit 2; access denial remains distinct from an empty course. Rows absent from a **complete successful** section check become historical. Partial/unavailable checks never infer removal. Historical files and data are retained.
 
 Downloads save opaque ETag/Last-Modified validators alongside a verified file. Subsequent conditional requests can return 304 without transferring a file body. Conditions survive approved Blackboard file redirects; authentication headers and browser cookies do not. Missing or changed local files trigger a full fetch. Legacy files have no trustworthy validator pair, so their first refresh may need one bounded baseline download. A current HEAD response alone does not prove that an older local file matches it.
 
@@ -107,6 +124,19 @@ A file limit caps attempts, including failures. Repeated limited refreshes rotat
 
 Transient network/429/5xx errors receive at most two retries, with bounded backoff/Retry-After. 401/403/404 are not retried. API shape changes, repeated pages and pagination caps become explicit failures instead of silent success.
 
+### Recovering an interrupted export
+
+A completed collection can leave SQLite newer than the files on disk if export stops. `--resume` only continues collection. A result of `nothing-to-resume` says nothing about export freshness. After fixing the original problem, run the offline export for the same courses. For example, if the original selection was one course, use the same exact ID.
+
+```sh
+myab export --course COURSE_ID --dry-run
+myab export --course COURSE_ID
+```
+
+Use `--active` only if it still selects the intended courses. Export preview checks paths. Apply verifies individual files before replacing them, so an edited file can stop an export even after a successful preview. If generated files are edited, unknown or linked, preserve them and choose fresh private destinations. Preview and repeat any interrupted vault merge separately.
+
+Two course codes can resolve to the same folder after filename conversion or case folding. Live preview checks membership codes and terms against archived courses, the existing index and saved folder ownership. On case-insensitive storage, even a change in capitalisation for the same course can cause a refusal. Keep the old files and choose an empty private `downloadDir` before retrying. A course can return to its previous folder after a code change. That folder remains reserved for the original internal course ID, even after the index moves on. If a new course needs that path, preserve the original folder and use a fresh private download folder. Collection checks the actual course detail before storing the course or downloading attachments. If Blackboard has corrected a course, retry a scoped check using its internal ID, then export the affected courses. A fresh download folder alone cannot separate two current courses with the same destination. Keep them in separate archives if the conflict persists.
+
 ## Cached text
 
 ```sh
@@ -119,6 +149,10 @@ Text extraction is cached by file SHA-256 and extractor version. Supported input
 Refreshes are on demand unless a background schedule is separately configured. The command is deterministic and can be called by a local scheduler; overlapping invocations stop at the process lock. The tool does not install a schedule or keep an SSO session alive automatically.
 
 ## Migration and moved archives
+
+Read [archive ownership](authentication.md#archive-ownership) first. For live writes, account and selection checks precede schema upgrades and recovery. A resume only recovers its requested run, including when combined with `--panopto`. Closing a running entry with no remaining courses requires the original account. An already completed scope needs no login.
+
+Start a new archive with a scoped `check`. `repair` requires an existing database. Before moving or restoring one, read the [same-path restore warning](authentication.md#archive-ownership) and choose separate output paths.
 
 The first writable open of a legacy database makes a private SQLite backup before upgrading. `repair` upgrades, corrects availability from saved source payloads, and reindexes vault file hashes/course associations without generating notes or deleting duplicates.
 
@@ -158,7 +192,7 @@ myab test-reviews --course CODE --id ATTEMPT_ID --format text
 
 The offline command defaults to JSON. Reviews retain original question HTML, options, question IDs, answer ordering, structured student responses and the visibility flags supplied by Blackboard. Text output includes readable question/option text and original response values; it does not infer hidden correct answers or per-question scores. Images, attachments and other embedded media remain references in JSON and are not downloaded by review archiving.
 
-Pagination, question identities and the advertised question count are checked before replacing an attempt snapshot. Denied, malformed or incomplete reviews make the sync partial and retain the previous successful snapshot. Check the separate `assessment-reviews` section freshness; a successful gradebook read does not prove questions were archived. Old archived reviews are retained when a reference disappears, with historical provenance. A missing test-review table in an older read-only database yields no reviews; run a scoped check to upgrade and collect them. The first writable upgrade backs up the SQLite database.
+Before replacing a completed review, the CLI checks pagination, student and question identities, option IDs and supplied counts. Counts must be non-negative integers. If the counts are absent, a refresh must retain the previously archived questions and options for that attempt. Denied, malformed or incomplete reviews make the sync partial and retain the previous successful snapshot. Check the separate `assessment-reviews` section freshness; a successful gradebook read does not prove questions were archived. Old archived reviews are retained when a reference disappears, with historical provenance. A missing test-review table in an older read-only database yields no reviews; run a scoped check to upgrade and collect them. The first writable upgrade backs up the SQLite database.
 
 Course exports include private `_course-data/assessment-reviews.json` and `assessment-reviews.md`. An explicitly requested vault merge adds `MyAberdeen/Assessment-reviews.md` and an index link. Test questions, answers and grades are private runtime data: never include them in source control, public fixtures or shared diagnostics.
 

@@ -15,6 +15,10 @@ myab panopto-sync --course CODE
 
 Complete any sign-in and MFA in Chrome yourself. Subsequent reads normally run headlessly. The sync preview shows the local course selection without contacting Panopto. The full sync archives recording details and captions. For later refreshes, `myab check --course CODE --panopto` checks both services. Use `--active` in place of `--course CODE` to check your configured courses.
 
+Recording writes and live download previews require the archive owner's Blackboard login in the same profile. Use `myab login` as well as `myab panopto-login` if needed. Keep profiles separate. The CLI checks the active Blackboard account and cannot independently compare a Panopto identity with it. The `panopto-sync --dry-run` course preview remains offline.
+
+The CLI rejects partial HTTP responses, including a Content-Range header on an HTTP 200 reply, for recording lists, viewer data, captions and media. A failed refresh preserves the previous verified recording or transcript. Each advertised caption language needs a non-empty track. Conflicting viewer evidence, empty cues and explicit service errors make the refresh partial. Recordings with no advertised captions remain supported. Retry the same scoped operation after the service returns complete data.
+
 Use `--limit-recordings N` to cap recording attempts across the selection, including failures. Exit 2 means sign-in is required. Exit 3 indicates partial results or deferred recordings. Inspect the errors and repeat `panopto-sync` after resolving the issue or raising the limit. Blackboard's `--resume` does not resume a Panopto sync.
 
 ## Read and search offline
@@ -37,7 +41,7 @@ The archive includes titles, descriptions, dates, durations, owners, visible fol
 A student may be able to watch a recording without permission to list its folder. **An empty result does not establish that a course has no recordings.** Inspect each course in the sync result's `discovery` array.
 
 - `coverage: course-links-and-search` covers accessible viewer, embed and Panopto LTI links plus course search. Search checks both course code and academic year. Unseen recordings stay in the archive.
-- `coverage: folders` means at least one folder was listed. The CLI follows exposed subfolders and paginates the results. If any folder read fails, search supplements discovery and the run remains partial.
+- `coverage: folders` means at least one folder was listed. The CLI follows exposed subfolders and keeps the highest advertised recording total across pages. Reaching an empty page before that total makes the run partial. If any folder read fails, search supplements discovery and the run remains partial.
 - Check `folderInventoryComplete` alongside the run status. Only a successful complete traversal of known linked or configured folders can mark unseen recordings historical. A partial or limited run preserves previous transcripts for recordings it could not refresh.
 
 Use `myab panopto-sync --course CODE --folder UUID` to add a known folder for one invocation and one course. This keeps other archived recordings current and reports `folderInventoryComplete: false`. To save a mapping, set `panoptoFolders` in local configuration to an object keyed by exact Blackboard course ID or code, with an array of folder UUIDs for each course. Discovery stays within the selected courses and their accessible sources.
