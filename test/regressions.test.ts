@@ -106,6 +106,30 @@ test('file state reuses its query but reads fresh candidate and parent data per 
   assert.equal(database.fileState('course', id).presence, 'historical');
   assert.equal(database.fileState('other', id).presence, 'unknown');
   assert.equal(prepare.mock.callCount(), 1);
+  const lookup = prepare.mock.calls[0].result;
+  assert.ok(lookup && 'stat' in lookup);
+  const statement = lookup as { stat(counter: 'sort' | 'fullscanStep'): number };
+  assert.equal(statement.stat('sort'), 0);
+  assert.equal(statement.stat('fullscanStep'), 0);
+});
+
+test('file state uses the whole candidate row before the first attachment parent and observes commits', async t => {
+  const { options: { database } } = await contentFixture(t, []);
+  const reader = new ArchiveDatabase(database.path, { readOnly: true });
+  const id = 'doc:attachment:one:attachment:two';
+  const write = database.db.prepare("INSERT INTO record_state(dataset,course_id,record_id,fingerprint,presence,last_seen_at) VALUES(?,'course',?,'x',?,?)");
+  const read = () => ({ ...reader.fileState('course', id) });
+  try {
+    write.run('content', 'doc', 'current', 'parent');
+    write.run('content', 'doc:attachment:one', 'historical', 'other');
+    assert.deepEqual(read(), { presence: 'current', last_seen_at: 'parent' });
+    write.run('file_candidates', id, 'historical', null);
+    assert.deepEqual(read(), { presence: 'historical', last_seen_at: null });
+    database.db.exec("UPDATE record_state SET last_seen_at=X'FF' WHERE dataset='file_candidates'");
+    assert.throws(read, /invalid archive row/);
+    database.db.exec("DELETE FROM record_state WHERE dataset='file_candidates'");
+    assert.deepEqual(read(), { presence: 'current', last_seen_at: 'parent' });
+  } finally { reader.close(); }
 });
 
 test('malformed file metadata cannot exceed the attempt limit or consume excluded video slots', async t => {

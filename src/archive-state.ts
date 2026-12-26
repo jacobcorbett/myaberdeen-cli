@@ -230,9 +230,11 @@ export abstract class ArchiveState {
 
   fileState(courseId: string, id: string): Pick<Provenance, 'presence' | 'last_seen_at'> {
     this.fileStateStatement ??= this.db.prepare(`SELECT presence,last_seen_at FROM record_state
-      WHERE course_id=? AND ((dataset='file_candidates' AND record_id=?) OR (dataset='content' AND record_id=?))
-      ORDER BY CASE dataset WHEN 'file_candidates' THEN 0 ELSE 1 END LIMIT 1`);
-    const row = this.fileStateStatement.get(courseId, id, id.split(':attachment:')[0]);
+      WHERE rowid=COALESCE(
+        (SELECT rowid FROM record_state WHERE dataset='file_candidates' AND course_id=? AND record_id=?),
+        (SELECT rowid FROM record_state WHERE dataset='content' AND course_id=? AND record_id=?)
+      )`);
+    const row = this.fileStateStatement.get(courseId, id, courseId, id.split(':attachment:')[0]);
     return row ? checkedRow(row, { presence: 'text', last_seen_at: 'text?' }) : { presence: 'unknown' };
   }
 
