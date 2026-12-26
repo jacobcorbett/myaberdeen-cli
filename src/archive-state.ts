@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { hasId, normaliseAvailability } from './api.ts';
 import { fingerprint, isRecord } from './io.ts';
 import type { Course, FileValidators, Section, SectionRow, SectionStatus } from './types.ts';
@@ -146,9 +146,24 @@ export interface Provenance {
   detail_checked_at?: string | null;
 }
 
+export function readSnapshot<T>(db: DatabaseSync, read: () => T): T {
+  if (db.isTransaction) return read();
+  db.exec('BEGIN');
+  try { return read(); }
+  finally { db.exec('ROLLBACK'); }
+}
+
+export function stateProvenance(row: Record<string, unknown> | undefined, syncedAt?: unknown): Provenance {
+  if (!row || row.presence === null) return { presence: 'unknown', last_seen_at: typeof syncedAt === 'string' ? syncedAt : undefined };
+  const { presence, last_seen_at, last_changed_at, last_seen_run } = checkedRow(row,
+    { presence: 'text', last_seen_at: 'text?', last_changed_at: 'text?', last_seen_run: 'number?' });
+  return { presence, last_seen_at, last_changed_at, last_seen_run };
+}
+
 export abstract class ArchiveState {
   abstract readonly db: DatabaseSync;
   declare activeRunId?: number | null;
+  private fileStateStatement?: StatementSync;
 
   observe(dataset: string, courseId: string, recordId: string | undefined, value: unknown, { title = '', unchanged = false }: { title?: string | null; unchanged?: boolean } = {}) {
     if (!this.activeRunId || !recordId) return;
@@ -214,7 +229,10 @@ export abstract class ArchiveState {
   }
 
   fileState(courseId: string, id: string): Pick<Provenance, 'presence' | 'last_seen_at'> {
-    const row = this.db.prepare("SELECT presence,last_seen_at FROM record_state WHERE course_id=? AND ((dataset='file_candidates' AND record_id=?) OR (dataset='content' AND record_id=?)) ORDER BY CASE dataset WHEN 'file_candidates' THEN 0 ELSE 1 END LIMIT 1").get(courseId, id, id.split(':attachment:')[0]);
+    this.fileStateStatement ??= this.db.prepare(`SELECT presence,last_seen_at FROM record_state
+      WHERE course_id=? AND ((dataset='file_candidates' AND record_id=?) OR (dataset='content' AND record_id=?))
+      ORDER BY CASE dataset WHEN 'file_candidates' THEN 0 ELSE 1 END LIMIT 1`);
+    const row = this.fileStateStatement.get(courseId, id, id.split(':attachment:')[0]);
     return row ? checkedRow(row, { presence: 'text', last_seen_at: 'text?' }) : { presence: 'unknown' };
   }
 
@@ -228,8 +246,7 @@ export abstract class ArchiveState {
     const key = recordKey(table, row);
     const state = this.db.prepare('SELECT presence,last_seen_at,last_changed_at,last_seen_run FROM record_state WHERE dataset=? AND course_id=? AND record_id=?').get(table, courseId, key);
     const detail = table === 'content' ? this.getSummary(courseId, key) : null;
-    const provenance = state ? checkedRow(state, { presence: 'text', last_seen_at: 'text?', last_changed_at: 'text?', last_seen_run: 'number?' })
-      : { presence: 'unknown', last_seen_at: typeof row.synced_at === 'string' ? row.synced_at : undefined };
+    const provenance = stateProvenance(state, row.synced_at);
     return { ...provenance, ...(detail ? { detail_status: detail.detail_status, detail_checked_at: detail.detail_checked_at } : {}) };
   }
 

@@ -4,7 +4,6 @@ import type { APIResponse, Browser, BrowserContext, Locator, Page, Request } fro
 import type { BinaryReader, BinaryResponse, Config, FileValidators, JsonReader } from './types.ts';
 import { hasId } from './api.ts';
 import { spawn } from 'node:child_process';
-import { chromium, request as apiRequest } from 'playwright-core';
 import { prepareLocalState } from './config.ts';
 import { errorCode, isRecord, safeMessage, throwIfAborted } from './io.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -91,6 +90,7 @@ export class BlackboardSession implements JsonReader, BinaryReader {
 
   async open({ requireAuthentication = true } = {}) {
     return this.redact(async () => {
+      const { chromium } = await import('playwright-core');
       throwIfAborted(this.signal);
       const config = launchConfig(this.config);
       prepareLocalState(config);
@@ -121,6 +121,7 @@ export class BlackboardSession implements JsonReader, BinaryReader {
 
   async openInteractive() {
     return this.redact(async () => {
+      const { chromium } = await import('playwright-core');
       throwIfAborted(this.signal);
       const config = launchConfig(this.config);
       prepareLocalState(config);
@@ -250,7 +251,11 @@ export class BlackboardSession implements JsonReader, BinaryReader {
     let url = this.requestUrl(route);
     for (let redirects = 0; redirects <= 5; redirects++) {
       const external = new URL(url).origin !== new URL(this.config.baseUrl).origin;
-      if (external && !this.fileRequest) this.fileRequest = await apiRequest.newContext();
+      if (external && !this.fileRequest) {
+        const { request } = await import('playwright-core');
+        throwIfAborted(this.signal);
+        this.fileRequest = await request.newContext();
+      }
       const client: RequestClient | null | undefined = external ? this.fileRequest : this.activeContext?.request;
       if (!client) throw new Error('Chrome session is not open.');
       let response;

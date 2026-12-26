@@ -8,7 +8,7 @@
   {
     "id": "login-and-setup",
     "code": ["src/browser.ts", "src/config.ts", "src/setup.ts"],
-    "tests": ["test/authentication.test.ts", "test/setup.test.ts", "test/reliability-032.test.ts"],
+    "tests": ["test/authentication.test.ts", "test/setup.test.ts", "test/reliability-032.test.ts", "test/terminal.test.ts"],
     "docs": ["docs/authentication.md", "docs/installation.md"]
   },
   {

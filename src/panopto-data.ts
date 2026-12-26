@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ArchiveDatabase } from './database.ts';
-import { checkedRow, schemaVersion } from './archive-state.ts';
+import { checkedRow, readSnapshot, schemaVersion, stateProvenance } from './archive-state.ts';
 import { atomicWrite, isRecord } from './io.ts';
 import path from 'node:path';
 import { safeFilename } from './downloads.ts';
@@ -169,34 +169,52 @@ function isRecording(value: unknown): value is Recording {
       && (c.sequence === null || isFiniteNumber(c.sequence)))));
 }
 
-function recordingAssets({ db }: Archive, courseId: string, id: string) {
-  return db.prepare('SELECT kind,sha256,local_path,byte_size,checked_at FROM recording_assets WHERE course_id=? AND recording_id=?')
-    .all(courseId, id).map(row => checkedRow(row, { kind: 'text', sha256: 'text', local_path: 'text', byte_size: 'number', checked_at: 'text' }));
-}
-
-export function getRecordings(database: RecordingReader, courseIds: readonly string[]) {
-  if (!hasPanopto(database)) return [];
-  return database.db.prepare('SELECT course_id,id,checked_at,json FROM recordings ORDER BY title,id').all().flatMap(row => {
-    if (typeof row.course_id !== 'string' || !courseIds.includes(row.course_id)) return [];
+function* archivedRecordings(database: RecordingReader, courseIds: readonly string[]) {
+  if (!courseIds.length || !hasPanopto(database)) return;
+  const scope = JSON.stringify(courseIds);
+  using assetRows = database.db.prepare(`SELECT a.course_id,a.recording_id,a.kind,a.sha256,a.local_path,a.byte_size,a.checked_at
+    FROM recording_assets a JOIN recordings r ON r.course_id=a.course_id AND r.id=a.recording_id
+    WHERE a.course_id IN (SELECT value FROM json_each(?))
+    ORDER BY a.course_id,a.recording_id,a.kind,a.sha256`).iterate(scope);
+  const assets = Map.groupBy(assetRows, row => JSON.stringify([row.course_id, row.recording_id]));
+  using recordings = database.db.prepare(`SELECT r.course_id,r.id,r.checked_at,r.json,s.presence,s.last_seen_at,s.last_changed_at,s.last_seen_run
+    FROM recordings r LEFT JOIN record_state s ON s.dataset='recordings' AND s.course_id=r.course_id AND s.record_id=r.id
+    WHERE r.course_id IN (SELECT value FROM json_each(?)) ORDER BY r.title,r.id,r.rowid`).iterate(scope);
+  for (const row of recordings) {
     const { course_id, id, checked_at, json } = checkedRow(row, { course_id: 'text', id: 'text', checked_at: 'text', json: 'text' });
     let record: unknown;
     try { record = JSON.parse(json); } catch { throw new Error('Invalid archived recording JSON.'); }
     if (isRecord(record) && 'duration' in record) record.duration = normaliseDuration(record.duration);
     if (!isRecording(record) || record.id !== id) throw new Error('Invalid archived recording.');
-    return [{ ...record, courseId: course_id, checkedAt: checked_at,
-      presence: database.provenance('recordings', { course_id, id }).presence,
-      assets: recordingAssets(database, course_id, id) }];
+    const files = assets.get(JSON.stringify([course_id, id])) ?? [];
+    yield { ...record, courseId: course_id, checkedAt: checked_at, presence: stateProvenance(row).presence,
+      assets: files.map(asset => {
+        delete asset.course_id;
+        delete asset.recording_id;
+        return checkedRow(asset, { kind: 'text', sha256: 'text', local_path: 'text', byte_size: 'number', checked_at: 'text' });
+      }) };
+  }
+}
+export function getRecordings(database: RecordingReader, courseIds: readonly string[]) {
+  return readSnapshot(database.db, () => [...archivedRecordings(database, courseIds)]);
+}
+function recordingSummary<T extends Recording>(recording: T, needle?: string) {
+  const { transcripts, ...summary } = recording;
+  const matches = needle ? Object.entries(transcripts).flatMap(([language, track]) => track.captions
+    .filter(c => c.text.toLowerCase().includes(needle)).map(c => ({ language, ...c, url: viewerUrl(recording.id, c.start) }))) : [];
+  return { ...summary, languages: Object.keys(transcripts), captionCount: Object.values(transcripts).reduce((n, t) => n + t.captions.length, 0),
+    ...(needle ? { matches } : {}) };
+}
+export function recordingSummariesByCourse(database: RecordingReader, courseIds: readonly string[]) {
+  return readSnapshot(database.db, () => {
+    const summaries = archivedRecordings(database, courseIds).map(record => recordingSummary(record));
+    return Map.groupBy(summaries, record => record.courseId);
   });
 }
 export function searchRecordings<T extends Recording>(recordings: readonly T[], search?: string) {
   const needle = search?.toLowerCase();
-  return recordings.map(recording => {
-    const matches = Object.entries(recording.transcripts).flatMap(([language, track]) => track.captions
-      .filter(c => !needle || c.text.toLowerCase().includes(needle)).map(c => ({ language, ...c, url: viewerUrl(recording.id, c.start) })));
-    const { transcripts, ...summary } = recording;
-    return { ...summary, languages: Object.keys(transcripts), captionCount: Object.values(transcripts).reduce((n, t) => n + t.captions.length, 0),
-      ...(needle ? { matches } : {}) };
-  }).filter(r => !needle || r.matches?.length || `${r.title} ${r.description || ''} ${r.aiSummary || ''}`.toLowerCase().includes(needle));
+  return recordings.map(recording => recordingSummary(recording, needle))
+    .filter(r => !needle || r.matches?.length || `${r.title} ${r.description || ''} ${r.aiSummary || ''}`.toLowerCase().includes(needle));
 }
 export function exportRecordings(database: RecordingReader, courseId: string, directory: string) {
   const recordings = getRecordings(database, [courseId]);

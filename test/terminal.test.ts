@@ -103,6 +103,22 @@ test('offline entry points bypass broken config and produce clean, non-interacti
   assert.equal(fs.readFileSync(config, 'utf8'), '{bad');
 });
 
+test('offline commands work without loading Playwright', t => {
+  const { root, env } = fixture(t);
+  const preload = path.join(root, 'offline.mjs');
+  fs.writeFileSync(preload, `
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(name, context, next) {
+      if (name === 'playwright-core') throw new Error('Unexpected Playwright import');
+      return next(name, context);
+    } });
+  `);
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, 'src/cli.ts', 'demo'],
+    { env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Example Computing/);
+});
+
 test('interactive tour advances on Enter, quits early on q and terminates at EOF', async () => {
   for (const inputText of ['\nq\n', '\n\n', '']) {
     const input = terminalStream(), output = terminalStream();

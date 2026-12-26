@@ -28,6 +28,17 @@ test('discover only approved-host viewer and folder links, including HTML entiti
  assert.deepEqual(found,{recordings:[id],folders:[folder]});
  assert.throws(()=>viewerUrl('../file'));
 });
+test('recording summaries count captions without reading individual cues', () => {
+  const lecture = record();
+  const captions = lecture.transcripts.English.captions;
+  Object.defineProperty(captions, 0, { get() { throw new Error('Unexpected caption read'); } });
+  for (const search of [undefined, '']) {
+    const [summary] = searchRecordings([lecture], search);
+    assert.equal(summary.captionCount, 2);
+    assert.equal('matches' in summary, false);
+  }
+});
+
 test('caption parsing rejects malformed data and preserves sorted fractional timings',()=>{
  const captions=normaliseCaptions([{Time:4,CaptionDuration:2,Caption:'Later'},{Time:1.25,CaptionDuration:2.5,Caption:'First'}]);
  assert.equal(captions[0].text,'First');
@@ -180,6 +191,50 @@ test('legacy duration strings remain readable in recordings and brief without re
     assert.deepEqual(course.recordings.map(r => [r.id, r.duration]), [[id, Number(duration)], [folder, 90]]);
     assert.equal(db.db.prepare('SELECT json FROM recordings WHERE course_id=? AND id=?').get('a', id)?.json, json);
   }
+});
+
+test('recording reads ignore orphan assets but reject unsafe sizes on linked assets', t => {
+  const { db } = archive(t);
+  storeRecording(db, 'a', record());
+  db.db.prepare("INSERT INTO recording_assets VALUES('a',?,'video','hash','example',9223372036854775807,'checked')").run(folder);
+  assert.deepEqual(getRecordings(db, ['a'])[0].assets, []);
+  storeRecording(db, 'a', { ...record(), id: folder });
+  assert.throws(() => getRecordings(db, ['a']), RangeError);
+  assert.equal(db.db.isTransaction, false);
+  db.db.exec('DROP TABLE recording_assets');
+});
+
+test('brief releases the recording iterator after a provenance conversion error', t => {
+  const { db } = archive(t);
+  db.upsertCourse({ id: 'a', courseId: 'EX1000' });
+  db.startRun();
+  storeRecording(db, 'a', record());
+  db.db.exec("UPDATE record_state SET last_seen_run=9223372036854775807 WHERE dataset='recordings'");
+  assert.throws(() => brief(db, { databasePath: db.path }, ['a']), RangeError);
+  assert.equal(db.db.isTransaction, false);
+  db.db.exec('DROP TABLE recordings');
+});
+
+test('brief batches scoped recordings, retaining title ties, course-specific assets and presence', t => {
+  const { db } = archive(t);
+  for (const key of ['b', 'a', 'empty', 'other']) db.upsertCourse({ id: key, courseId: key });
+  storeRecording(db, 'b', record());
+  db.startRun();
+  storeRecording(db, 'a', record());
+  storeRecording(db, 'b', { ...record(), id: folder, title: 'Earlier' });
+  storeRecording(db, 'other', record());
+  db.db.exec("UPDATE recordings SET json='invalid' WHERE course_id='other'");
+  const asset = db.db.prepare("INSERT INTO recording_assets VALUES(?,?,'video',?,?,42,'checked')");
+  for (const key of ['a', 'b']) for (const hash of ['2', '1']) asset.run(key, id, hash, key + hash);
+  const prepare = t.mock.method(db.db, 'prepare');
+  const courses = brief(db, { databasePath: db.path }, ['a', 'b', 'empty']).courses;
+  assert.equal(prepare.mock.calls.filter(call => /FROM recordings\b/i.test(call.arguments[0])).length, 1);
+  assert.equal(prepare.mock.calls.filter(call => /FROM recording_assets\b/i.test(call.arguments[0])).length, 1);
+  assert.deepEqual(courses.map(c => c.recordings.map(r => [r.id, r.presence, r.assets.map(a => a.local_path)])), [
+    [[id, 'current', ['a1', 'a2']]], [[folder, 'current', []], [id, 'unknown', ['b1', 'b2']]], []
+  ]);
+  assert.deepEqual(getRecordings(db, ['a', 'b', 'a']).map(r => r.courseId), ['b', 'b', 'a']);
+  assert.deepEqual(getRecordings(db, []), []);
 });
 
 test('invalid archived durations still fail explicitly instead of losing a recording or inventing a duration', t => {

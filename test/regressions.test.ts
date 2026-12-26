@@ -94,6 +94,20 @@ test('malformed attachment metadata keeps the previous candidate current until a
   assert.equal(database.fileState('course', id).presence, 'historical');
 });
 
+test('file state reuses its query but reads fresh candidate and parent data per course', async t => {
+  const { options: { database } } = await contentFixture(t, []);
+  const write = database.db.prepare("INSERT INTO record_state(dataset,course_id,record_id,fingerprint,presence) VALUES (?,?,?,'x',?)");
+  const prepare = t.mock.method(database.db, 'prepare');
+  const id = 'doc:attachment:one';
+  assert.equal(database.fileState('course', id).presence, 'unknown');
+  write.run('content', 'course', 'doc', 'current');
+  assert.equal(database.fileState('course', id).presence, 'current');
+  write.run('file_candidates', 'course', id, 'historical');
+  assert.equal(database.fileState('course', id).presence, 'historical');
+  assert.equal(database.fileState('other', id).presence, 'unknown');
+  assert.equal(prepare.mock.callCount(), 1);
+});
+
 test('malformed file metadata cannot exceed the attempt limit or consume excluded video slots', async t => {
   const file = (id: string, mimeType: unknown, fileName: string) => ({
     id, contentHandler: 'resource/x-bb-file', contentDetail: { 'resource/x-bb-file': { file: { mimeType, fileName } } }

@@ -1,6 +1,6 @@
 import { parseFragment } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
-import { checkedRow, parseObject } from './archive-state.ts';
+import { checkedRow, parseObject, readSnapshot, stateProvenance } from './archive-state.ts';
 import type { ArchiveState, Provenance } from './archive-state.ts';
 import { isRecord } from './io.ts';
 import type { Course, CourseRow, SectionStatus } from './types.ts';
@@ -64,7 +64,7 @@ function author(data: Record<string, unknown>, fallback: unknown) {
   const name = isRecord(person) && (person.displayName || [person.givenName, person.familyName].filter(Boolean).join(' '));
   return name || fallback || null;
 }
-function context(database: Reader, command: OfflineCommand, row: Record<string, unknown>, data: Record<string, unknown>): ItemContext {
+function context(command: OfflineCommand, row: Record<string, unknown>, data: Record<string, unknown>): ItemContext {
   const result: ItemContext = { title: row.title || row.subject || data.subject || null,
     date: null,
     author: author(data, row.sender_id || row.author_id) };
@@ -79,10 +79,9 @@ function context(database: Reader, command: OfflineCommand, row: Record<string, 
   result.date = command === 'announcements' ? checkedRow(row, { created_at: 'text?' }).created_at || null :
     checkedRow(row, { posted_at: 'text?' }).posted_at || null;
   if (command === 'messages') {
-    const message = checkedRow(row, { course_id: 'text', conversation_id: 'text' });
-    const conversation = database.db.prepare('SELECT * FROM conversations WHERE course_id=? AND id=?').get(message.course_id, message.conversation_id);
+    const message = checkedRow(row, { conversation_id: 'text', conversation_json: 'text?' });
     result.conversationId = message.conversation_id;
-    result.conversation = conversation ? parseObject(checkedRow(conversation, { json: 'text' }).json) : null;
+    result.conversation = message.conversation_json === null ? null : parseObject(message.conversation_json);
     result.title ||= result.conversation?.subject || result.conversation?.title || null;
   }
   if (command === 'discussions') {
@@ -96,22 +95,34 @@ export function readCourseItems(database: Reader, courses: readonly ReadingCours
   { id, search, limit, freshnessMinutes = 60 }: ReadOptions = {}): CourseReading[] {
   const command = OFFLINE_READ_COMMANDS.find(value => value === requested);
   if (!command) throw new Error('Unsupported offline reading command.');
+  if (!courses.length) return [];
   const table = TABLES[command], needle = search?.toLocaleLowerCase();
-  return courses.map(course => {
+  const messages = command === 'messages';
+  const key = messages ? "i.conversation_id || ':' || i.id" : command === 'discussions' ? "i.forum_id || ':' || i.id" : 'i.id';
+  const query = database.db.prepare(`SELECT i.*, s.presence, s.last_seen_at, s.last_changed_at, s.last_seen_run
+    ${messages ? ', c.json AS conversation_json' : ''}
+    FROM ${table} i
+    ${messages ? 'LEFT JOIN conversations c ON c.course_id=i.course_id AND c.id=i.conversation_id' : ''}
+    LEFT JOIN record_state s ON s.dataset=? AND s.course_id=i.course_id AND s.record_id=${key}
+    WHERE i.course_id=?${id ? ' AND i.id=?' : ''}`);
+  const count = id && database.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE course_id=?`);
+  const readCourse = (course: ReadingCourse): CourseReading => {
     const row = database.sections(course.id).find(s => s.section === command);
     const checkedAt = row?.checked_at || null;
     const age = Date.now() - Date.parse(checkedAt ?? '');
     const section: CourseReading['section'] = { status: row?.status || 'never-checked', checkedAt,
       stale: !Number.isFinite(age) || age > freshnessMinutes * 60_000 || (row?.status !== 'completed' && row?.status !== 'unavailable'),
       accessible: row ? row.status !== 'unavailable' : null };
-    const all = database.db.prepare(`SELECT * FROM ${table} WHERE course_id=?`).all(course.id).map((record): CourseItem => {
+    const records = id ? query.all(table, course.id, id) : query.all(table, course.id);
+    const totalItems = count ? checkedRow(count.get(course.id), { n: 'number' }).n : records.length;
+    const all = records.map((record): CourseItem => {
       const { json, id, synced_at } = checkedRow(record, { json: 'text', id: 'text', synced_at: 'text' });
       const data = parseObject(json);
-      return { ...data, id, _context: context(database, command, record, data),
-        _archive: { ...database.provenance(table, record), archivedAt: synced_at } };
+      return { ...data, id, _context: context(command, record, data),
+        _archive: { ...stateProvenance(record, synced_at), archivedAt: synced_at } };
     });
-    const filtered = all.filter(item => (!id || item.id === id) && (!needle ||
-      [item.id, ...Object.values(item._context).filter(v => typeof v === 'string'), body(item)].join('\n').toLocaleLowerCase().includes(needle)));
+    const filtered = needle ? all.filter(item =>
+      [item.id, ...Object.values(item._context).filter(v => typeof v === 'string'), body(item)].join('\n').toLocaleLowerCase().includes(needle)) : all;
     const timestamp = (item: CourseItem) => { const n = Date.parse(item._context.date ?? ''); return Number.isFinite(n) ? n : -Infinity; };
     filtered.sort((a, b) => {
       const first = timestamp(a), second = timestamp(b);
@@ -119,8 +130,9 @@ export function readCourseItems(database: Reader, courses: readonly ReadingCours
         String(a._context.conversationId || a._context.forumId || '').localeCompare(String(b._context.conversationId || b._context.forumId || '')) || a.id.localeCompare(b.id);
     });
     return { courseId: course.id, courseCode: course.course_code || course.courseId || course.id, command, section,
-      totalItems: all.length, matchedItems: filtered.length, items: limit ? filtered.slice(0, limit) : filtered };
-  });
+      totalItems, matchedItems: filtered.length, items: limit ? filtered.slice(0, limit) : filtered };
+  };
+  return readSnapshot(database.db, () => courses.map(readCourse));
 }
 
 function text(value: unknown) {

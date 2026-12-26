@@ -29,6 +29,10 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 ### Changed
 
+- Speed up offline course reads and multi-course recording summaries by fetching related records together. Exact ID lookups count the whole course and only parse matching records.
+- Offline commands start faster by loading Playwright only when a browser or file request needs it.
+- Speed up attachment checks in large archives by reusing the file status query while reading the latest data.
+- Recording summaries skip building timestamp links for every caption unless a search is requested.
 - Source installs now run TypeScript directly with `node src/cli.ts`. If you linked `myab`, rerun `npm link` after `npm ci` to update the launcher. Portable commands are unchanged.
 - Guided `myab setup` now asks only for current courses. Existing vault settings are preserved. To configure Obsidian explicitly, pass `--vault PATH` during setup or set `vaultRoot` or `MYAB_VAULT`.
 - Sync and download progress goes to interactive standard error. Redirected output stays plain and `NO_COLOR` disables terminal colours.
