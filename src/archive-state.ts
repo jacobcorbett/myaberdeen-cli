@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
-import { hasId, normaliseAvailability } from './api.ts';
+import { hasId, isCourseId, normaliseAvailability } from './api.ts';
 import { fingerprint, isRecord } from './io.ts';
 import type { Course, FileValidators, Section, SectionRow, SectionStatus } from './types.ts';
 
@@ -177,7 +177,22 @@ export abstract class ArchiveState {
       .run(dataset, courseId, recordId, currentHash, 'current', this.activeRunId, now, kind ? now : previous?.last_changed_at || now);
   }
 
+  resumeSelection(runId: number) {
+    const row = this.db.prepare('SELECT status,options_json,scope_json FROM sync_runs WHERE id=?').get(runId);
+    if (!row) throw new Error('Resume run does not exist.');
+    const run = checkedRow(row, { options_json: 'text', scope_json: 'text' });
+    const saved = parseObject(run.options_json);
+    if (saved.kind === 'panopto') throw new Error('Repeat panopto-sync with its course selection; Blackboard resume cannot resume a Panopto run.');
+    const scope: unknown = JSON.parse(run.scope_json);
+    if (!Array.isArray(scope) || !scope.every(isCourseId)) throw new Error('Invalid saved course selection.');
+    if (!scope.length) throw new Error('This run ended before selecting courses; rerun the original explicit selection.');
+    const finished = new Set(this.db.prepare("SELECT course_id FROM course_runs WHERE run_id=? AND status='completed'").all(runId)
+      .map(c => checkedRow(c, { course_id: 'text' }).course_id));
+    return { status: row.status, saved, ids: scope.filter(id => !finished.has(id)) };
+  }
+
   setScope(runId: number, courses: readonly Pick<Course, 'id'>[], options: object = {}) {
+    if (courses.some(course => !isCourseId(course.id))) throw new Error('Invalid course ID in run scope.');
     this.db.prepare('UPDATE sync_runs SET scope_json=?,options_json=? WHERE id=?').run(JSON.stringify(courses.map(c => c.id)), JSON.stringify(options), runId);
   }
 
@@ -271,5 +286,8 @@ export abstract class ArchiveState {
       .all(runId).map(row => checkedRow(row, { course_id: 'text?', section: 'text', occurred_at: 'text', error: 'text' }));
   }
 
-  recoverInterruptedRuns() { this.db.prepare("UPDATE sync_runs SET status='interrupted',finished_at=?,error='Previous process ended before completion.' WHERE status='running'").run(new Date().toISOString()); }
+  recoverInterruptedRuns(runId?: number) {
+    this.db.prepare("UPDATE sync_runs SET status='interrupted',finished_at=?,error='Previous process ended before completion.' WHERE status='running' AND (? IS NULL OR id=?)")
+      .run(new Date().toISOString(), runId ?? null, runId ?? null);
+  }
 }

@@ -1,9 +1,11 @@
+import { bindArchive } from '../src/ownership.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { ArchiveDatabase } from '../src/database.ts';
 import { syncArchive } from '../src/sync.ts';
@@ -12,6 +14,7 @@ import { BlackboardSession, AuthenticationRequiredError } from '../src/browser.t
 import { downloadContentFile, safeFilename } from '../src/downloads.ts';
 import { mergeVault } from '../src/merge.ts';
 import { exportArchive } from '../src/export.ts';
+import { readCourseItems } from '../src/offline-reading.ts';
 import { atomicWrite, hash, acquireLock, isRecord } from '../src/io.ts';
 import { verifyFiles, relocationPlan, applyRelocation } from '../src/health.ts';
 import { parseArgs, resumedOptions } from '../src/cli-options.ts';
@@ -50,6 +53,7 @@ function sessionFor(handler: (pathname: string) => unknown, getBinary: BinaryRea
 
 test('failed detail refresh preserves full body and reports partial, then retries despite unchanged summary', async t => {
   const { database, config } = fixture(t);
+  bindArchive(database.db, 'user', config.downloadDir);
   const old = { id: 'doc', title: 'Document', body: { rawText: 'valuable archived body' } };
   database.upsertContent(course.id, 'ROOT', old);
   let fails = true, detailCalls = 0;
@@ -64,8 +68,73 @@ test('failed detail refresh preserves full body and reports partial, then retrie
   await syncArchive({ session, database, config }); assert.equal(detailCalls, 2);
 });
 
+test('service failures preserve listed and linked content, attachments and retry eligibility', async t => {
+  const { database, config } = fixture(t);
+  const body = { rawText: 'An error message', error: 'ordinary user content' };
+  const doc = { id: 'doc', body, contentDetailUrl: '/linked', contentDetail: { 'resource/x-bb-courselink': {} } };
+  const file = { id: 'file', contentHandler: 'resource/x-bb-file' };
+  const rows = [doc, file];
+  let fail = false, calls = 0;
+  const session = sessionFor(p => {
+    if (p.endsWith('/ROOT/children')) return { results: rows.map(({ id }) => ({ id })) };
+    if (p === '/linked') return fail ? { id: 'linked', error: 'unavailable' } : { id: 'linked', body };
+    const row = rows.find(r => p.endsWith('/contents/' + r.id));
+    if (row) { calls++; return fail ? { id: row.id, error: 'unavailable' } : row; }
+  });
+  const run = (deep = false) => syncArchive({ session, database, config, deep });
+  assert.equal((await run()).status, 'completed');
+  fail = true;
+  assert.equal((await run(true)).status, 'partial');
+  assert.equal(database.getSummary(course.id, 'doc')?.detail_status, 'stale');
+  for (const id of ['doc', 'linked']) assert.deepEqual(database.getContent(course.id, id)?.body, body);
+  assert.equal(database.fileState(course.id, file.id).presence, 'current');
+  fail = false;
+  assert.equal((await run()).status, 'completed');
+  assert.equal(calls, 6);
+  database.upsertContent(course.id, 'ROOT', { id: 'doc', error: 'old failed reply' });
+  assert.equal((await run()).status, 'completed');
+  assert.deepEqual(database.getContent(course.id, 'doc')?.body, body);
+  assert.equal(calls, 7);
+});
+
+test('service errors on account or membership evidence cannot start collection', async t => {
+  const { database, config } = fixture(t);
+  for (const [route, data] of [
+    ['/users/me', { id: 'user', error: 'failed' }],
+    ['/memberships', { results: [{ course: { ...course, error: 'failed' } }] }],
+    ['/memberships', { results: [{ courseMembership: { course, error: 'failed' } }] }],
+    ['/terms', { results: [{ id: 'term', error: 'failed' }] }]
+  ] as const) {
+    const session = sessionFor(p => p.endsWith(route) ? data : undefined);
+    await assert.rejects(syncArchive({ session, database, config }), /Blackboard reported/);
+  }
+  assert.equal(database.db.prepare('SELECT count(*) n FROM sync_runs').get()?.n, 0);
+  assert.equal(fs.existsSync(config.downloadDir), false);
+});
+
+test('service errors cannot establish a replacement course, schedule or collection', async t => {
+  const { database, config } = fixture(t);
+  let mode = 'seed';
+  const session = sessionFor(p => {
+    if (p.endsWith('/courses/course')) return mode === 'course' ? { ...course, error: true } : { ...course, name: 'Verified' };
+    if (p.endsWith('/announcements') || p.endsWith('/schedule')) return { results: mode === 'rows'
+      ? [{ id: 'one', title: 'Changed' }, { id: 'two', error: 'failed' }]
+      : [{ id: 'one', title: 'Original' }, { id: 'two', title: 'Second', error: null }] };
+  });
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const snapshot = () => ['announcements', 'schedules'].map(table => database.db.prepare('SELECT json FROM ' + table).all());
+  const original = snapshot();
+  for (mode of ['rows', 'course']) {
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(snapshot(), original);
+    assert.equal(database.db.prepare('SELECT name FROM courses').get()?.name, 'Verified');
+  }
+});
+
 test('failed folder does not prevent sibling traversal or mark prior rows removed', async t => {
   const { database, config } = fixture(t);
+  bindArchive(database.db, 'user', config.downloadDir);
   database.upsertContent(course.id, 'bad', { id: 'old', title: 'Preserve visibility' });
   const folders = ['bad', 'good'].map(id => ({ id, hasChildren: true }));
   const session = sessionFor(p => {
@@ -132,6 +201,10 @@ test('complete disappearance is historical, reappearance restores, unchanged run
 test('pagination rejects unexpected response shapes, repeated pages and silent truncation', async () => {
   await assert.rejects(getAllPages({ getJson: async () => ({ items: [] }) }, '/items'), /Unexpected/);
   await assert.rejects(getAllPages({ getJson: async () => ({ results: [{ id: 1 }, { id: 2 }] }) }, '/items', { limit: 2 }), /no progress/);
+  for (const failure of [{ errors: ['unavailable'] }, { success: false }, { paging: { error: 'failed' } }]) {
+    await assert.rejects(getAllPages({ getJson: async () => ({ ...failure, results: [] }) }, '/items'), /Blackboard reported/);
+  }
+  assert.deepEqual(await getAllPages({ getJson: async () => ({ errors: [], success: true, results: [] }) }, '/items'), []);
   let id = 0; await assert.rejects(getAllPages({ getJson: async () => ({ results: [{ id: ++id }, { id: ++id }] }) }, '/items', { limit: 2, maxItems: 3 }), /incomplete/);
 });
 
@@ -149,6 +222,7 @@ test('conditional file requests establish a trusted baseline and repair missing 
     if (options.etag === version) return { notModified: true, etag: version };
     return { body: Buffer.from(version), etag: version, contentType: 'application/pdf' };
   } };
+  bindArchive(database.db, 'user', config.downloadDir);
   const args = { session, database, downloadRoot: config.downloadDir, course, item: { id: 'file', title: 'slides.pdf' } };
   const first = await downloadContentFile(args); assert.equal(conditions[0].etag, undefined);
   assert.equal((await downloadContentFile(args)).notModified, true);
@@ -162,6 +236,7 @@ test('conditional file requests establish a trusted baseline and repair missing 
 
 test('unchanged hash-suffixed versions do not rewrite files even without HTTP validators', async t => {
   const { database, config } = fixture(t); let body = 'one';
+  bindArchive(database.db, 'user', config.downloadDir);
   const args = { session: { getBinary: async () => ({ body: Buffer.from(body), contentType: 'application/pdf' }) }, database, downloadRoot: config.downloadDir, course, item: { id: 'file', title: 'slides.pdf' } };
   await downloadContentFile(args); body = 'two'; const result = await downloadContentFile(args);
   const before = fs.statSync(result.path).mtimeMs;
@@ -191,7 +266,8 @@ test('browser navigation errors redact authentication URLs', async () => {
 
 test('scoped merge keeps other-course files/notes and prefers same-course duplicates', t => {
   const { database, config } = fixture(t); const raw = path.join(config.downloadDir, 'handout.pdf'); const body = Buffer.from('handout');
-  fs.mkdirSync(config.downloadDir); fs.writeFileSync(raw, body);
+  bindArchive(database.db, 'user', config.downloadDir);
+  fs.writeFileSync(raw, body);
   for (const code of ['CS1000', 'CS2000']) {
     const directory = path.join(config.vaultRoot, 'Uni/Year 4/Courses', `${code} - Test course`);
     fs.mkdirSync(directory, { recursive: true }); fs.writeFileSync(path.join(directory, 'handout.pdf'), body);
@@ -202,14 +278,17 @@ test('scoped merge keeps other-course files/notes and prefers same-course duplic
   mergeVault(database, config, { courseIds: ['CS1000'] }); assert.ok(fs.existsSync(raw));
   assert.equal(fs.existsSync(path.join(config.vaultRoot, 'Uni/Year 4/Courses/CS2000 - Test course/MyAberdeen/Index.md')), false);
   mergeVault(database, config, { courseIds: ['CS2000'] });
-  const localPath = database.getFile('CS2000', 'file')?.local_path;
-  assert.ok(localPath);
-  assert.match(localPath, /CS2000/);
+  assert.equal(database.getFile('CS2000', 'file')?.local_path, raw);
+  const directory = path.join(config.vaultRoot, 'Uni/Year 4/Courses/CS2000 - Test course');
+  const note = fs.readFileSync(path.join(directory, 'MyAberdeen', 'Files.md'), 'utf8');
+  assert.ok(note.includes(pathToFileURL(path.join(directory, 'handout.pdf')).href));
+  assert.doesNotMatch(note, /CS1000/);
   assert.equal(database.db.prepare('SELECT count(*) n FROM local_files WHERE course_code IS NULL').get()?.n, 0);
 });
 
 test('same module in different years keeps separate generated archives', t => {
   const { database, config } = fixture(t); fs.mkdirSync(path.join(config.vaultRoot, 'Uni'), { recursive: true });
+  bindArchive(database.db, 'user', config.downloadDir);
   database.upsertCourse({ ...course, id: 'old', courseId: 'CS1000_26' }, 'Term 1, 2025-26');
   database.upsertCourse({ ...course, id: 'new', courseId: 'CS1000_27' }, 'Term 1, 2026-27');
   mergeVault(database, config);
@@ -248,6 +327,7 @@ test('CLI scope rejection occurs before opening Chrome or creating state', t => 
 
 test('metadata refresh preserves grade-column detail after a failed column lookup', async t => {
   const { database, config } = fixture(t);
+  bindArchive(database.db, 'user', config.downloadDir);
   database.upsertGrade(course.id, { id: 'grade', score: 1, gradebookColumn: { id: 'column', columnName: 'Assessment' } });
   const session = sessionFor(p => {
     if (p.endsWith('/gradebook/grades')) return { results: [{ id: 'grade', score: 2, columnUrl: '/column' }] };
@@ -257,6 +337,241 @@ test('metadata refresh preserves grade-column detail after a failed column looku
   const row = database.db.prepare('SELECT * FROM grades').get();
   assert.ok(row);
   assert.equal(result.status, 'partial'); assert.equal(row.title, 'Assessment'); assert.equal(row.score, 2);
+});
+
+function collectionSnapshot(database: ArchiveDatabase, dataset: 'grades' | 'schedules' | 'announcements') {
+  return [
+    database.db.prepare(`SELECT * FROM ${dataset} ORDER BY id`).all(),
+    database.db.prepare('SELECT * FROM record_state WHERE dataset=? ORDER BY record_id').all(dataset),
+    database.db.prepare('SELECT * FROM archive_changes WHERE dataset=? ORDER BY id').all(dataset)
+  ];
+}
+
+test('malformed scores preserve the entire grade batch while nulls and numeric strings remain valid', async t => {
+  const { database, config } = fixture(t);
+  const a = { id: 'a', score: 19, gradebookColumn: { name: 'Quiz' } };
+  let results: unknown[] = [a, { id: 'b', score: 1 }];
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? { results } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'grades');
+  for (const fields of [{ score: {} }, { displayGrade: { score: [1] } }, { grade: { score: false } },
+    ...['   ', '17,5', '0x10', '1e400', Infinity].map(score => ({ score }))]) {
+    results = [{ id: 'b', score: 0 }, { id: 'a', ...fields }];
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  results = [{ ...a, score: null, userId: null, courseId: null }, { id: 'b', displayGrade: { score: '2.5' } }];
+  assert.equal((await run()).status, 'completed');
+  assert.deepEqual(collectionSnapshot(database, 'grades')[0].map(row => row.score), [null, 2.5]);
+});
+
+test('empty or conflicting column replies cannot overwrite an archived grade or its details', async t => {
+  const { database, config } = fixture(t);
+  const original = { id: 'col', courseId: course.id, name: 'Quiz', contentId: 'test' };
+  let column: unknown = original, score = 19, fields = {};
+  const session = sessionFor(p => {
+    if (p.endsWith('/gradebook/grades')) return { results: [{ id: 'g', columnId: 'col', columnUrl: '/column', score, ...fields }] };
+    if (p === '/column') {
+      if (column === null) throw new Error('Service unavailable');
+      return column;
+    }
+  });
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'grades');
+  score = 0;
+  for (const bad of [{}, { error: 'missing' }, { ...original, userId: 'other' }, { ...original, courseId: 'other' }, { ...original, id: 'other' }, { ...original, contentId: 'test\ud800' }]) {
+    column = bad;
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  column = null;
+  for (fields of [{ columnId: 'other' }, { gradebookColumn: { id: 'other' } }, { column: { id: 'other' } }]) {
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  fields = {};
+  column = { ...original, name: 'Revised', userId: null };
+  assert.equal((await run()).status, 'completed');
+  const row = collectionSnapshot(database, 'grades')[0][0];
+  assert.deepEqual([row.title, row.score], ['Revised', 0]);
+});
+
+test('fallback grade keys cannot take over a stored primary key without matching column evidence', async t => {
+  const { database, config } = fixture(t);
+  let results: unknown[] = [{ id: 'row', score: 19 }, { id: 'shared', columnId: 'shared', score: 12 }];
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? { results } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'grades');
+  for (const row of [{ columnId: 'row' }, { id: 'shared', columnId: 'different' }, { gradebookColumn: { id: 'row' } }]) {
+    results = [{ ...row, score: 0 }];
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  results = [{ id: 'row', columnId: 'column', score: 0 }, { columnId: 'shared', score: 13 }];
+  assert.equal((await run()).status, 'completed');
+  assert.deepEqual(collectionSnapshot(database, 'grades')[0].map(row => row.score), [0, 13]);
+});
+
+test('schedule key collisions and malformed IDs retain old events and history', async t => {
+  const { database, config } = fixture(t);
+  let results: unknown[] = [{ id: 'a', title: 'Old' }, { eventId: 'b' }];
+  const session = sessionFor(p => p.endsWith('/schedule') ? { results, totalCount: results.length } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'schedules');
+  for (const pair of [
+    [{ id: 'a' }, { eventId: 'a' }], [{ id: 'event-1' }, {}],
+    [{ id: 'a' }, { eventId: 'b\ud800' }], [{ id: 'a' }, { id: {} }],
+    [{ id: 'a' }, { id: 'b', title: {} }]
+  ]) {
+    results = pair;
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'schedules'), before);
+  }
+  results = [{ id: null, eventId: 'a' }, { start: 'day' }];
+  assert.equal((await run()).status, 'completed');
+  const state = collectionSnapshot(database, 'schedules')[1];
+  assert.deepEqual(state.map(row => [row.record_id, row.presence]), [['a', 'current'], ['b', 'historical'], ['day-1', 'current']]);
+});
+
+test('malformed announcement IDs cannot alias valid SQLite keys with or without counts', async t => {
+  const { database, config } = fixture(t);
+  const a = { id: 'a\ufffd', title: 'Original' };
+  let response: unknown = [a, { id: 'b' }];
+  const session = sessionFor(p => p.endsWith('/announcements') ? response : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'announcements');
+  const results = [{ ...a, title: 'New' }, { id: 'a\ud800' }];
+  for (const page of [{ results, totalCount: 2 }, results]) {
+    response = page;
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'announcements'), before);
+  }
+  response = [a, { id: 'a\ud83d\udca1' }, { id: 'a\0b' }];
+  assert.equal((await run()).status, 'completed');
+});
+
+test('grade pagination rejects stale or skipped offsets without reading the continuation URL', async t => {
+  const { database, config } = fixture(t);
+  const initial = [{ id: 'a', score: 19 }, { id: 'b' }, { id: 'c' }];
+  let pages: unknown[] = [initial];
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? pages.shift() : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'grades');
+  for (const nextPage of ['?offset=5', '/grades?offset=0', '?offset=1&offset=7', '?offset=bad']) {
+    pages = [{ results: [{ id: 'a', score: 0 }], paging: { nextPage } }, [{ id: 'c' }]];
+    assert.equal((await run()).status, 'partial');
+    assert.equal(pages.length, 1);
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+});
+
+test('matching and opaque continuations use the original route, query and accumulated offsets', async () => {
+  const offsets: number[] = [];
+  const data = Array.from({ length: 203 }, (_, i) => ({ id: String(i) }));
+  const output = await getAllPages({ async getJson(route) {
+    const url = new URL(route, baseUrl);
+    assert.equal(url.origin, baseUrl);
+    assert.equal(url.pathname, '/grades');
+    assert.equal(url.searchParams.get('userId'), 'user');
+    const offset = Number(url.searchParams.get('offset'));
+    offsets.push(offset);
+    const nextPage = offset === 0 ? 'https://other.invalid/cursor?offset=100' : offset === 100 ? 'next' : null;
+    return { results: data.slice(offset, offset + 100), paging: { nextPage, offset } };
+  } }, '/grades?userId=user');
+  assert.deepEqual(offsets, [0, 100, 200]);
+  assert.deepEqual(output, data);
+});
+
+test('invalid or duplicate resolved grade IDs and incomplete pages preserve all grades and changes', async t => {
+  const { database, config } = fixture(t);
+  let pages: unknown[] = [];
+  const session = sessionFor(p => {
+    if (p === '/column') return { id: 'a' };
+    if (p.endsWith('/gradebook/grades')) return pages.shift() ?? { results: [] };
+  });
+  const run = (...responses: unknown[]) => {
+    pages = responses;
+    return syncArchive({ session, database, config });
+  };
+  const snapshot = () => collectionSnapshot(database, 'grades');
+  const original = { results: [{ id: 'a', score: 1 }, { id: 'b', score: 2 }, { id: 'x\ufffd', score: 3 }] };
+  assert.equal((await run(original)).status, 'completed');
+  const before = snapshot();
+  const a = { id: 'a', score: 4 }, b = { id: 'b', score: 5 };
+  for (const responses of [
+    [{ results: [b, a, { id: 'a', score: 6 }] }],
+    [{ results: [b, a], paging: { nextPage: 'next' } }, { results: [{ id: '', columnId: 'a' }] }],
+    [{ results: [b, { columnUrl: '/column' }, { gradebookColumn: { id: 'a' } }] }],
+    [{ results: [b, { id: 'x\ud800' }] }],
+    [{ results: [b, { id: 7, columnId: 'a' }] }],
+    [{ results: [b, {}] }],
+    [{ results: [b, { id: 'a', status: {} }] }],
+    [{ results: [a], paging: { count: 3 } }, { results: [b] }],
+    [{ results: [a], totalCount: 3 }, { results: [b], paging: { count: 2 } }],
+    [{ results: [a], paging: { count: 1 }, totalCount: 2 }],
+    [{ results: [a], paging: { count: 1 }, totalCount: 'bad' }],
+    [{ results: [a], paging: { offset: 1 } }],
+    [{ results: [a], paging: { nextPage: 'next' } }, { results: [] }]
+  ]) {
+    const result = await run(...responses);
+    assert.equal(result.status, 'partial', JSON.stringify(responses));
+    assert.deepEqual(snapshot(), before);
+    for (const name of ['grades', 'assessment-reviews']) {
+      assert.equal(database.sections(course.id).find(s => s.section === name)?.status, 'partial');
+    }
+  }
+  assert.equal((await run({ results: [b] })).status, 'completed');
+  assert.equal((await run(original)).status, 'completed');
+  assert.deepEqual(snapshot()[2].filter(r => r.record_id === 'a').map(r => r.kind), ['added', 'no-longer-visible', 'restored']);
+});
+
+test('distinct grade keys survive fallback IDs on successive pages and exact Unicode storage', async t => {
+  const { database, config } = fixture(t);
+  const ids = ['a', 'a\0b', 'x\ufffd', 'x\ud83d\udca1'];
+  let index = 0;
+  const session = sessionFor(p => {
+    if (!p.endsWith('/gradebook/grades')) return;
+    const id = ids[index++];
+    return { results: [{ id: 0, columnId: id }],
+      paging: { count: index === 1 ? ids.length : 1 } };
+  });
+  assert.equal((await syncArchive({ session, database, config })).status, 'completed');
+  assert.deepEqual(database.db.prepare('SELECT id FROM grades ORDER BY id').all().map(r => r.id), ids);
+});
+
+test('overlapping announcements require enough distinct IDs to meet the advertised total', async t => {
+  const { database, config } = fixture(t);
+  const a = { id: 'a' }, b = { id: 'b' }, c = { id: 'c' }, d = { id: 'd' };
+  let pages: unknown[] = [];
+  const session = sessionFor(p => p.endsWith('/announcements') ? pages.shift() : undefined);
+  const run = () => syncArchive({ session, database, config });
+  pages = [{ results: [a, b, c, d] }];
+  await run();
+  for (const totalCount of [4, 3]) {
+    pages = [{ results: [a, b], totalCount }, { results: [b, c], totalCount }];
+    assert.equal((await run()).status, totalCount === 4 ? 'partial' : 'completed');
+    const row = database.db.prepare("SELECT presence FROM record_state WHERE dataset='announcements' AND record_id='d'").get();
+    assert.equal(row?.presence, totalCount === 4 ? 'current' : 'historical');
+  }
+});
+
+test('incomplete schedule envelopes cannot retire an event', async t => {
+  const { database, config } = fixture(t);
+  let schedule: unknown = [{ id: 'event' }];
+  const session = sessionFor(p => p.endsWith('/schedule') ? schedule : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  for (const response of [{ items: [], totalCount: 1 }, { results: [], paging: { nextPage: 'next' } }]) {
+    schedule = response;
+    assert.equal((await run()).status, 'partial');
+    assert.equal(database.db.prepare("SELECT presence FROM record_state WHERE dataset='schedules'").get()?.presence, 'current');
+  }
 });
 
 test('Blackboard video files require opt-in and count towards the file budget', async t => {
@@ -320,6 +635,7 @@ test('resuming a bounded file run advances past already completed files', async 
 
 test('binary content changes produce change events even when item metadata stays the same', async t => {
   const { database, config } = fixture(t); let body = 'one';
+  bindArchive(database.db, 'user', config.downloadDir);
   const args = { session: { getBinary: async () => ({ body: Buffer.from(body), contentType: 'application/pdf' }) }, database, downloadRoot: config.downloadDir, course, item: { id: 'file', title: 'slides.pdf' } };
   const runId = database.startRun(); await downloadContentFile(args); database.finishRun(runId, 'completed', 1);
   database.startRun(); body = 'two'; await downloadContentFile(args);
@@ -355,8 +671,9 @@ test('legacy migration creates a private consistent backup and repairs availabil
 
 test('scoped deduplication keeps a raw file still referenced by an unselected course', t => {
   const { database, config } = fixture(t), body = Buffer.from('shared');
+  bindArchive(database.db, 'user', config.downloadDir);
   const dir = path.join(config.vaultRoot, 'Uni/Year 4/Courses/CS1000 - Test course'); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'file.pdf'), body);
-  fs.mkdirSync(config.downloadDir); const raw = path.join(config.downloadDir, 'file.pdf'); fs.writeFileSync(raw, body);
+  const raw = path.join(config.downloadDir, 'file.pdf'); fs.writeFileSync(raw, body);
   for (const id of ['selected', 'other']) {
     database.upsertCourse({ ...course, id, courseId: id === 'selected' ? 'CS1000_27' : 'CS2000_27' }, 'Term 1, 2026-27');
     database.upsertFile({ courseId: id, contentId: 'file', title: 'file.pdf', sourceUrl: '/file', localPath: raw, sha256: hash(body), byteSize: body.length });
@@ -420,24 +737,28 @@ test('concurrent stale-lock recovery cannot remove a newly acquired writer lock'
   } finally { release(); competingRelease?.(); }
 });
 
-test('deduplication keeps version history linked to the surviving canonical file', t => {
+test('vault merge keeps version history linked to the original file', t => {
   const { database, config } = fixture(t), body = Buffer.from('version');
+  bindArchive(database.db, 'user', config.downloadDir);
   const dir = path.join(config.vaultRoot, 'Uni/Year 4/Courses/CS1000 - Test course');
   fs.mkdirSync(dir, { recursive: true }); const canonical = path.join(dir, 'file.pdf'); fs.writeFileSync(canonical, body);
-  fs.mkdirSync(config.downloadDir); const raw = path.join(config.downloadDir, 'file.pdf'); fs.writeFileSync(raw, body);
+  const raw = path.join(config.downloadDir, 'file.pdf'); fs.writeFileSync(raw, body);
   database.upsertCourse(course, 'Term 1, 2026-27');
   database.upsertFile({ courseId: course.id, contentId: 'file', title: 'file.pdf', sourceUrl: '/file', localPath: raw, sha256: hash(body), byteSize: body.length });
   database.setFileValidators(course.id, 'file');
   mergeVault(database, config, { courseIds: [course.id] });
-  assert.equal(fs.existsSync(raw), false);
-  assert.equal(database.db.prepare('SELECT local_path FROM file_versions').get()?.local_path, canonical);
+  assert.deepEqual(fs.readFileSync(raw), body);
+  assert.deepEqual(fs.readFileSync(canonical), body);
+  assert.equal(database.getFile(course.id, 'file')?.local_path, raw);
+  assert.equal(database.db.prepare('SELECT local_path FROM file_versions').get()?.local_path, raw);
 });
 
 test('scoped deduplication preserves a raw file referenced only by another course version', t => {
   const { database, config } = fixture(t), body = Buffer.from('old version');
+  bindArchive(database.db, 'user', config.downloadDir);
   const dir = path.join(config.vaultRoot, 'Uni/Year 4/Courses/CS1000 - Test course');
   fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'file.pdf'), body);
-  fs.mkdirSync(config.downloadDir); const raw = path.join(config.downloadDir, 'file.pdf'); fs.writeFileSync(raw, body);
+  const raw = path.join(config.downloadDir, 'file.pdf'); fs.writeFileSync(raw, body);
   database.upsertCourse(course, 'Term 1, 2026-27');
   database.upsertFile({ courseId: course.id, contentId: 'file', title: 'file.pdf', sourceUrl: '/file', localPath: raw, sha256: hash(body), byteSize: body.length });
   database.setFileValidators(course.id, 'file');
@@ -460,4 +781,275 @@ test('cancellation during Chrome launch still closes the context returned after 
   await assert.rejects(session.open(), /cancelled during launch/);
   await session.close();
   assert.equal(closes, 1);
+});
+
+for (const shape of ['flat', 'column', 'gradebookColumn']) {
+  test('column refresh retains ' + shape + ' details on failed and sparse responses', async t => {
+    const { database, config } = fixture(t);
+    const original = { id: 'col', columnName: 'Quiz', contentId: 'test', dueDate: '2026-04-01', possible: 20 };
+    let grade: Record<string, unknown> = { id: 'g', score: 19,
+      ...(shape === 'flat' ? { columnId: 'col', pointsPossible: 20, columnName: original.columnName, dueDate: original.dueDate } : { [shape]: original }) };
+    let reply: unknown;
+    const session = sessionFor(p => {
+      if (p.endsWith('/gradebook/grades')) return { results: [grade] };
+      if (p === '/column') {
+        if (!reply) throw new Error('503');
+        return reply;
+      }
+    });
+    const run = () => syncArchive({ session, database, config });
+    assert.equal((await run()).status, 'completed');
+    grade = { id: 'g', columnId: 'col', score: 18, columnUrl: '/column' };
+    for (reply of [undefined, { id: 'col' }, { name: 'Renamed' }]) {
+      const result = await run();
+      if (!isRecord(reply) || !reply.name) assert.equal(result.status, 'partial');
+      const row = database.db.prepare('SELECT * FROM grades').get();
+      const name = isRecord(reply) && reply.name ? 'Renamed' : 'Quiz';
+      assert.deepEqual([row?.score, row?.title, row?.due_at], [18, name, original.dueDate]);
+      exportArchive(database, config);
+      const file = path.join(config.downloadDir, 'Term 1, 2026-27', course.courseId, '_course-data', 'grades.json');
+      const saved: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.ok(Array.isArray(saved) && isRecord(saved[0]));
+      assert.deepEqual([saved[0].id, saved[0].columnId], ['g', 'col']);
+      const column = saved[0].gradebookColumn;
+      const metadata = isRecord(column) ? column : saved[0];
+      assert.deepEqual([metadata.columnName ?? metadata.name, metadata.dueDate], [name, original.dueDate]);
+      if (shape !== 'flat') {
+        assert.ok(isRecord(column));
+        assert.deepEqual([column.id, column.contentId, column.possible], ['col', 'test', 20]);
+      }
+      assert.equal(saved[0].pointsPossible ?? (isRecord(column) && column.possible), 20);
+      const context = readCourseItems(database, [course], 'grades')[0].items[0]._context;
+      assert.deepEqual([context.title, context.dueAt, context.possible], [name, original.dueDate, 20]);
+    }
+    reply = { ...original, name: 'Updated', columnName: 'Updated', dueDate: '2026-04-02', possible: 21 };
+    assert.equal((await run()).status, 'completed');
+    const revised = readCourseItems(database, [course], 'grades')[0].items[0]._context;
+    assert.deepEqual([revised.title, revised.dueAt, revised.possible], ['Updated', '2026-04-02', 21]);
+    grade = { id: 'g', columnId: 'col', score: 0, pointsPossible: 0, title: 'New', dueDate: '2026-04-03' };
+    assert.equal((await run()).status, 'completed');
+    const flat = readCourseItems(database, [course], 'grades')[0].items[0];
+    assert.ok(isRecord(flat.gradebookColumn));
+    assert.equal(flat.gradebookColumn.possible, 0);
+    const { title, dueAt, possible, score } = flat._context;
+    assert.deepEqual([title, dueAt, possible, score], ['New', '2026-04-03', 0, 0]);
+  });
+}
+
+test('grade errors and contradictory score or lookup evidence preserve the complete batch', async t => {
+  const { database, config } = fixture(t);
+  const base = { id: 'g', score: 19, gradebookColumn: { id: 'colA', name: 'Quiz', contentId: 'test' } };
+  let page: unknown = { results: [base, { id: 'h', score: 18 }] }, reply: unknown = { name: 'Different' };
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? page : p === '/column' ? reply : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const before = collectionSnapshot(database, 'grades');
+  for (page of [
+    { results: [{ id: 'g', score: 0, gradebookColumn: { id: 'colB' }, columnUrl: '/column' }] },
+    { results: [{ id: 'g', columnId: 'colA', grade: { score: 2, columnId: 'colB' } }] },
+    { results: [{ id: 'g', displayGrade: { score: 2, columnId: 'colB' } }] },
+    { results: [{ id: 'g', error: 'unavailable' }] },
+    { results: [], error: 'unavailable' }, { results: [base], error: 'failed' }
+  ]) {
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  reply = { id: 'colA', contentId: 'other', name: 'Other' };
+  page = { results: [{ ...base, score: 0, columnUrl: '/column' }] };
+  assert.equal((await run()).status, 'partial');
+  assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  page = { results: [{ id: 'g', score: null, error: null }] };
+  assert.equal((await run()).status, 'completed');
+  page = { results: [] };
+  assert.equal((await run()).status, 'completed');
+});
+
+test('a conflicting detail cannot change the course path or publish a download', async t => {
+  const { database, config } = fixture(t);
+  bindArchive(database.db, 'user', config.downloadDir);
+  database.upsertCourse(course, 'Term 1, 2026-27');
+  database.upsertCourse({ id: 'b', courseId: 'CS1000/27' }, 'Term 1, 2026-27');
+  database.upsertCourse({ id: 'c', courseId: course.id }, 'Term 1, 2026-27');
+  let detail: unknown = { ...course, courseId: 'CS1000:27' }, reads = 0;
+  const file = { id: 'private', title: 'private.txt', contentHandler: 'resource/x-bb-file' };
+  const session = sessionFor(p => {
+    if (p.endsWith('/courses/course')) return detail;
+    if (p.endsWith('/ROOT/children')) return { results: [file] };
+    if (p.endsWith('/contents/private')) return file;
+  }, async () => { reads++; return { contentType: 'text/plain', body: Buffer.from('private') }; });
+  const run = () => syncArchive({ session, database, config, downloadFiles: true });
+  await assert.rejects(run(), /conflict/i);
+  assert.equal(reads, 0);
+  assert.equal(database.db.prepare('SELECT course_code FROM courses WHERE id=?').get(course.id)?.course_code, course.courseId);
+  detail = { id: course.id, termId: course.termId, course_code: 'unused' };
+  await assert.rejects(run(), /conflict/i);
+  assert.equal(reads, 0);
+  exportArchive(database, config, { courseIds: ['b'] });
+  database.upsertCourse({ id: 'b', courseId: 'CS3000_27' }, 'Term 1, 2026-27');
+  exportArchive(database, config, { courseIds: ['b'] });
+  detail = { ...course, courseId: 'CS1000:27' };
+  await assert.rejects(run(), /conflicting export/);
+  assert.equal(reads, 0);
+  assert.equal(database.db.prepare('SELECT course_code FROM courses WHERE id=?').get(course.id)?.course_code, course.courseId);
+  detail = course;
+  assert.equal((await run()).status, 'completed');
+  assert.equal(reads, 1);
+});
+
+test('draft grade errors allow compatible recovery without using failed details', async t => {
+  const { database, config } = fixture(t);
+  const failed = { error: 'unavailable', name: 'Discard', dueDate: '1990-01-01', possible: 987 };
+  let score = 10;
+  const session = sessionFor(p => {
+    if (p.endsWith('/gradebook/grades')) return { results: [
+      { id: 'other', score }, { id: 'g', columnId: 'col', score: 18, columnUrl: '/column' }
+    ] };
+    if (p === '/column') return { id: 'col', name: 'Updated' };
+  });
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const cache = database.db.prepare("UPDATE grades SET json=? WHERE id='g'");
+  for (const cached of [
+    { id: 'g', ...failed, pointsPossible: 987 },
+    { id: 'g', columnId: 'col', gradebookColumn: failed },
+    { id: 'g', column: { id: 'col', ...failed } },
+    { id: 'g', grade: { columnId: 'col', ...failed } }
+  ]) {
+    cache.run(JSON.stringify(cached));
+    for (const next of [11, 12]) {
+      score = next;
+      assert.equal((await run()).status, 'completed');
+      const [grade, other] = collectionSnapshot(database, 'grades')[0];
+      assert.deepEqual([grade.score, grade.title, grade.due_at, other.score], [18, 'Updated', null, score]);
+      assert.doesNotMatch(String(grade.json), /unavailable|Discard|1990|987/);
+    }
+  }
+  cache.run(JSON.stringify({ id: 'g', columnId: 'col', column: { id: 'col', dueDate: '2026-05-01', possible: 21 },
+    gradebookColumn: failed, displayGrade: failed }));
+  assert.equal((await run()).status, 'completed');
+  const [recovered] = collectionSnapshot(database, 'grades')[0];
+  assert.equal(recovered.due_at, '2026-05-01');
+  assert.match(String(recovered.json), /"possible":21/);
+  assert.doesNotMatch(String(recovered.json), /unavailable|Discard|1990|987/);
+});
+
+test('draft grade errors never bypass stored ownership or conflicting identities', async t => {
+  const { database, config } = fixture(t);
+  const failed = { error: 'failed' };
+  let score = 10;
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? { results: [
+    { id: 'other', score }, { id: 'g', score, gradebookColumn: { id: 'col', name: 'Updated', contentId: 'quiz' } }
+  ] } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  score = 11;
+  const cache = database.db.prepare("UPDATE grades SET json=? WHERE id='g'");
+  for (const cached of [
+    { id: 'g', columnId: 'different', ...failed },
+    { id: 'different', ...failed },
+    { id: 'g', displayGrade: { columnId: 'different', ...failed } },
+    { id: 'g', gradebookColumn: { id: 'different', ...failed } },
+    { id: 'g', column: { id: 'col', contentId: 'different', ...failed } }
+  ]) {
+    cache.run(JSON.stringify(cached));
+    const before = collectionSnapshot(database, 'grades');
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  cache.run(JSON.stringify({ id: 'g', gradebookColumn: { userId: 'other', ...failed } }));
+  const before = collectionSnapshot(database, 'grades');
+  await assert.rejects(run(), /owner/);
+  assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+});
+
+test('failed grade identities survive repeated sparse refreshes without importing failed details', async t => {
+  const { database, config } = fixture(t);
+  let grade: Record<string, unknown> = { id: 'g' }, score = 1;
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? { results: [{ id: 'other', score }, grade] } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const cache = database.db.prepare("UPDATE grades SET json=? WHERE id='g'");
+  const failed = { error: 'unavailable', name: 'Discard', possible: 987 };
+  for (const stored of [
+    { columnId: 'col', ...failed },
+    { grade: { columnId: 'col', ...failed } },
+    { displayGrade: { columnId: 'col', ...failed } },
+    { column: { id: 'col', ...failed } },
+    { gradebookColumn: { id: 'col', ...failed } }
+  ]) {
+    cache.run(JSON.stringify({ id: 'g', ...stored }));
+    for (const value of [0, 12, 13]) {
+      grade = { id: 'g', score: value };
+      score++;
+      assert.equal((await run()).status, 'completed');
+      const [saved, other] = collectionSnapshot(database, 'grades')[0];
+      assert.deepEqual([saved.score, other.score], [value, score]);
+      assert.deepEqual(JSON.parse(String(saved.json)), { ...grade, columnId: 'col' });
+    }
+    const before = collectionSnapshot(database, 'grades');
+    score++;
+    grade = { id: 'g', columnId: 'different', score: 22 };
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+});
+
+test('failed grade keys can switch repeatedly only with matching column evidence', async t => {
+  const { database, config } = fixture(t);
+  const primary = { id: 'shared', columnId: 'shared' };
+  const fallback = { columnId: 'shared' };
+  let grade: Record<string, unknown> = primary, score = 0;
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? { results: [{ id: 'other', score }, grade] } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  const cache = database.db.prepare("UPDATE grades SET json=? WHERE id='shared'");
+  for (const [start, next] of [[primary, fallback], [fallback, primary]]) {
+    cache.run(JSON.stringify({ ...start, error: 'failed', pointsPossible: 987 }));
+    for (const key of [next, start, next, { id: 0, ...fallback }, fallback, primary, { id: 'shared' }]) {
+      grade = { ...key, score: 0, pointsPossible: 0 };
+      score++;
+      assert.equal((await run()).status, 'completed');
+      const [other, saved] = collectionSnapshot(database, 'grades')[0];
+      assert.deepEqual([other.score, saved.id, saved.score], [score, 'shared', 0]);
+      assert.deepEqual(JSON.parse(String(saved.json)), { ...grade, columnId: 'shared' });
+    }
+  }
+  grade = fallback;
+  score++;
+  for (const stored of [{ id: 'shared' }, { id: 'shared', columnId: 'wrong' }, { columnId: 'wrong' },
+    { id: 'shared', columnId: 'shared', grade: { columnId: 'wrong' } }, { id: 'shared', column: { id: ' ' } }]) {
+    cache.run(JSON.stringify({ ...stored, error: 'failed' }));
+    const before = collectionSnapshot(database, 'grades');
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+});
+
+test('a failed test link constrains later grades without authorising a review', async t => {
+  const { database, config } = fixture(t);
+  let grade: Record<string, unknown> = { id: 'g', score: 0 };
+  const session = sessionFor(p => p.endsWith('/gradebook/grades') ? { results: [grade] } : undefined);
+  const run = () => syncArchive({ session, database, config });
+  assert.equal((await run()).status, 'completed');
+  database.db.prepare("UPDATE grades SET json=? WHERE id='g'").run(JSON.stringify({
+    id: 'g', gradebookColumn: { id: 'col', contentId: 'quiz', error: 'failed' }
+  }));
+  for (const score of [1, 2]) {
+    grade = { id: 'g', score };
+    assert.equal((await run()).status, 'completed');
+    assert.doesNotMatch(String(collectionSnapshot(database, 'grades')[0][0].json), /gradebookColumn|failed/);
+  }
+  const before = collectionSnapshot(database, 'grades');
+  for (grade of [
+    { id: 'g', gradebookColumn: { id: 'col', contentId: 'different' } },
+    { id: 'g', _archive: { pendingGradeContentId: 'quiz' } },
+    { id: 'g', column: { id: 'col', contentId: 'quiz', error: 'failed' } },
+    { id: 'g', gradebookColumn: { id: 'col', contentId: 'quiz', userId: 'different' } }
+  ]) {
+    assert.equal((await run()).status, 'partial');
+    assert.deepEqual(collectionSnapshot(database, 'grades'), before);
+  }
+  grade = { id: 'g', gradebookColumn: { id: 'col', contentId: 'quiz' } };
+  assert.equal((await run()).status, 'completed');
+  assert.deepEqual(JSON.parse(String(collectionSnapshot(database, 'grades')[0][0].json)), grade);
 });

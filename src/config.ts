@@ -16,12 +16,14 @@ export class ConfigurationError extends Error {
 }
 
 type Settings = Partial<Pick<Config, 'academicStartYear' | 'freshnessMinutes' | 'deepCheckHours'
-  | 'downloadDir' | 'chromePath' | 'pdftotext' | 'profiles' | 'panoptoFolders' | 'courseAliases'
+  | 'downloadDir' | 'chromePath' | 'pdftotext' | 'profiles' | 'profileCodes' | 'currentProfileOwner' | 'panoptoFolders' | 'courseAliases'
   | 'courseDirectories'>> & { vaultRoot?: string } & Record<string, unknown>;
 
 function validateSettings(settings: unknown, configPath: string): asserts settings is Settings {
   const invalid = (message: string) => new ConfigurationError(message, configPath);
   if (!isRecord(settings)) throw invalid('MyAberdeen configuration must be an object.');
+  const owner = settings.currentProfileOwner;
+  if (owner !== undefined && (typeof owner !== 'string' || !/^[a-f0-9]{64}$/.test(owner))) throw invalid('Invalid currentProfileOwner. Restore the original settings.');
   if (settings.academicStartYear !== undefined && (typeof settings.academicStartYear !== 'number' || !Number.isInteger(settings.academicStartYear) || settings.academicStartYear < 1900)) throw invalid('academicStartYear must be an integer year.');
   for (const key of ['freshnessMinutes', 'deepCheckHours']) {
     if (settings[key] !== undefined && (typeof settings[key] !== 'number' || !Number.isFinite(settings[key]) || settings[key] < 0)) throw invalid(`${key} must be a non-negative number.`);
@@ -30,12 +32,12 @@ function validateSettings(settings: unknown, configPath: string): asserts settin
     const value = settings[key];
     if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw invalid(`${key} must be a nonempty path.`);
   }
-  for (const key of ['profiles', 'panoptoFolders', 'courseAliases', 'courseDirectories']) {
+  for (const key of ['profiles', 'profileCodes', 'panoptoFolders', 'courseAliases', 'courseDirectories']) {
     const map = settings[key];
     if (map === undefined) continue;
     if (!isRecord(map)) throw invalid(`${key} must be an object.`);
     for (const value of Object.values(map)) {
-      if (key === 'profiles' || key === 'panoptoFolders') {
+      if (key === 'profiles' || key === 'profileCodes' || key === 'panoptoFolders') {
         if (!Array.isArray(value) || !value.every(entry => typeof entry === 'string')) throw invalid(`${key} entries must be lists of strings.`);
       } else if (typeof value !== 'string') throw invalid(`${key} entries must be strings.`);
     }
@@ -74,8 +76,8 @@ export function ensurePrivateDirectory(directory: string) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(directory, 0o700); } catch { return; }
 }
-export function prepareLocalState(config: Pick<Config, 'stateDir' | 'profileDir' | 'downloadDir'>) {
-  ensurePrivateDirectory(config.stateDir); ensurePrivateDirectory(config.profileDir); ensurePrivateDirectory(config.downloadDir);
+export function prepareLocalState(config: Pick<Config, 'stateDir' | 'profileDir'>) {
+  ensurePrivateDirectory(config.stateDir); ensurePrivateDirectory(config.profileDir);
 }
 export function expandHome(value: string, base = process.cwd()) {
   if (value === '~') return os.homedir();

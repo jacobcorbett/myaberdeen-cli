@@ -61,6 +61,7 @@ const flags: Record<string, string> = {
   vault: 'PATH  Optional legacy vault containing Uni', 'academic-start-year': 'YYYY  Set the first year for vault folders',
   'limit-courses': 'N  Cap the number of courses', 'limit-files': 'N  Cap file attempts across courses',
   'download-files': '  Also check and download files', 'include-videos': '  Include Blackboard video attachments',
+  'confirm-archive-owner': '  Bind a verified, backed-up legacy archive to this account',
   'dry-run': '  Preview without applying changes', deep: '  Recheck content details',
   roster: '  Collect visible Class Register members', resume: 'RUN_ID  Resume the original selection',
   extract: '  Extract text after the refresh', panopto: '  Also refresh Panopto metadata and captions',
@@ -69,13 +70,14 @@ const flags: Record<string, string> = {
   'max-bytes': 'N  Limit the download size (default 2 GiB)',
   search: 'TEXT  Match readable text and context', limit: 'N  Limit results per course',
   since: 'CURSOR|ISO  Read changes after this cursor or date',
-  'keep-duplicates': '  Retain hash-identical raw files',
+  'keep-duplicates': '  Accepted for compatibility. Merge always keeps source files and archive paths.',
   from: 'PATH  Original root (required)', to: 'PATH  New root (required)',
   apply: '  Apply the previewed operation', enable: '  Start retaining versions',
   disable: '  Stop collecting and keep existing versions', version: 'N  Read this version of --id',
   keep: 'N  Preview keeping the newest N versions per item'
 };
 const specific: Partial<Record<Command, Record<string, string>>> = {
+  'merge-vault': { 'dry-run': '  Preview directories and note names. Apply checks vault links and refreshes raw exports.' },
   setup: { course: 'ID|CODE  Exact membership (repeat for each course)' },
   recordings: { search: 'TEXT  Find captions with timestamps or match metadata' },
   changes: { limit: 'N  Limit total changes (default 100)' },

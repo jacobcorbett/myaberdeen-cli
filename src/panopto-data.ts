@@ -1,7 +1,8 @@
+import { checkOutput, exportWriter, requireBinding, requireDestination, requireOwner } from './ownership.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ArchiveDatabase } from './database.ts';
 import { checkedRow, readSnapshot, schemaVersion, stateProvenance } from './archive-state.ts';
-import { atomicWrite, isRecord } from './io.ts';
+import { isRecord } from './io.ts';
 import path from 'node:path';
 import { safeFilename } from './downloads.ts';
 
@@ -130,10 +131,13 @@ export function migratePanopto(archive: Archive) {
 export function hasPanopto(database: Archive) {
   return database.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recordings'").get() !== undefined;
 }
-export function storeRecording(database: Archive & Pick<ArchiveDatabase, 'observe'>, courseId: string, recording: Recording) {
+export function storeRecording(database: Archive & Pick<ArchiveDatabase, 'observe'>, courseId: string, recording: Recording, account: string) {
   const now = new Date().toISOString();
   database.db.exec('BEGIN IMMEDIATE');
   try {
+    if (!account) throw new Error('Verify the Blackboard account before saving a recording.');
+    requireBinding(database.db, account);
+    requireOwner(database.db);
     // Playback position changes on viewing, not on lecture content changes.
     const { playback, ...content } = recording;
     database.observe('recordings', courseId, recording.id, content, { title: recording.title });
@@ -216,21 +220,23 @@ export function searchRecordings<T extends Recording>(recordings: readonly T[], 
   return recordings.map(recording => recordingSummary(recording, needle))
     .filter(r => !needle || r.matches?.length || `${r.title} ${r.description || ''} ${r.aiSummary || ''}`.toLowerCase().includes(needle));
 }
-export function exportRecordings(database: RecordingReader, courseId: string, directory: string) {
+export function exportRecordings(database: RecordingReader, courseId: string, directory: string, downloadDir = directory, write = exportWriter(database.db, downloadDir)) {
+  const writeText = (target: string, value: string) => write(target, value, courseId);
+  requireDestination(database.db, downloadDir);
   const recordings = getRecordings(database, [courseId]);
   for (const source of recordings) {
     const { checkedAt, ...record } = source;
-    const root = path.join(directory, 'recordings', record.id);
-    atomicWrite(path.join(root, 'recording.json'), JSON.stringify(record, null, 2) + '\n');
+    const root = checkOutput(downloadDir, path.join(directory, 'recordings', recordingId(record.id)));
+    writeText(path.join(root, 'recording.json'), JSON.stringify(record, null, 2) + '\n');
     for (const [language, track] of Object.entries(record.transcripts)) for (const format of ['text', 'srt', 'vtt']) {
-      atomicWrite(path.join(root, `${safeFilename(language)}.${format === 'text' ? 'txt' : format}`), transcriptText(track.captions, format));
+      writeText(path.join(root, `${safeFilename(language)}.${format === 'text' ? 'txt' : format}`), transcriptText(track.captions, format));
     }
     const lines = [`# ${record.title}`, '', `[Open recording](${record.url})`, '', `Duration: ${formatDuration(record.duration)}`,
       '', '## AI-generated summary', '', record.aiSummary || 'Not available.', '', '## Chapters', '',
       ...(record.chapters || []).map(c => `- [${clock(c.start)}](${viewerUrl(record.id, c.start)}) ${c.title}`),
       '', '## Transcript', '', 'Automatic captions may contain errors.', '',
       ...Object.entries(record.transcripts).flatMap(([language, track]) => [`### ${language}`, '', ...track.captions.map(c => `[${clock(c.start)}](${viewerUrl(record.id, c.start)}) ${c.text}`), ''])];
-    atomicWrite(path.join(root, 'README.md'), lines.join('\n'));
+    writeText(path.join(root, 'README.md'), lines.join('\n'));
   }
   return recordings.map(({ checkedAt, ...record }) => record);
 }

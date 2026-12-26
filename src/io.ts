@@ -14,7 +14,7 @@ function ownerPid(owner: unknown) {
   return isRecord(owner) && typeof owner.pid === 'number' && Number.isSafeInteger(owner.pid) && owner.pid > 0 ? owner.pid : null;
 }
 
-export function atomicWrite(target: string, value: string | Uint8Array, { mode = 0o600 } = {}) {
+export function atomicWrite(target: string, value: string | Uint8Array, { mode = 0o600, exclusive = false, beforePublish }: { mode?: number; exclusive?: boolean; beforePublish?: () => void } = {}) {
   const body = Buffer.isBuffer(value) ? value : Buffer.from(value);
   try { if (fs.readFileSync(target).equals(body)) return false; }
   catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
@@ -24,7 +24,9 @@ export function atomicWrite(target: string, value: string | Uint8Array, { mode =
   try {
     fd = fs.openSync(temporary, 'wx', mode);
     fs.writeFileSync(fd, body); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
-    fs.renameSync(temporary, target);
+    beforePublish?.();
+    if (exclusive) fs.linkSync(temporary, target);
+    else fs.renameSync(temporary, target);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
     // Record rather than throw here: throwing from finally would replace the original error.
@@ -56,9 +58,9 @@ export function safeMessage(error: unknown) {
     .replace(/(?:authorization|cookie|x-blackboard-xsrf)\s*[:=][^\r\n]*/gi, '[authentication data redacted]');
 }
 export function throwIfAborted(signal?: AbortSignal) { if (signal?.aborted) throw signal.reason || new Error('Operation cancelled.'); }
-export function acquireLock(stateDir: string) {
+export function acquireLock(stateDir: string, name = 'operation.lock') {
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const target = path.join(stateDir, 'operation.lock');
+  const target = path.join(stateDir, name);
   try { fs.mkdirSync(target, { mode: 0o700 }); }
   catch (error) {
     if (errorCode(error) !== 'EEXIST') throw error;

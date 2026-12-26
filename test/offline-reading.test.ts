@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,6 +18,7 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'myab-offline-reading-'));
   const filename = path.join(dir, 'archive.sqlite');
   const database = new ArchiveDatabase(filename);
+  bindArchive(database.db, 'student', path.join(dir, 'downloads'));
   t.after(() => { try { database.close(); } catch (e) { if (errorCode(e) !== 'ERR_INVALID_STATE') throw e; } fs.rmSync(dir, { recursive: true, force: true }); });
   const run = database.startRun();
   for (const course of courses) {

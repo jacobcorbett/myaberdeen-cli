@@ -12,6 +12,8 @@ export interface Config {
   deepCheckHours?: number;
   pdftotext?: string;
   profiles?: Record<string, string[]>;
+  currentProfileOwner?: string;
+  profileCodes?: Record<string, string[]>;
   courseAliases?: Record<string, string>;
   courseDirectories?: Record<string, string>;
   panoptoFolders?: Record<string, string[]>;

@@ -1,13 +1,16 @@
-import type { ArchiveDatabase } from './database.ts';
+import { randomUUID } from 'node:crypto';
+import { type ArchiveDatabase, columnIdentity, hasColumnTitle, mergeColumns, numericScore, scheduleId } from './database.ts';
 import type { BinaryReader, Config, Course, JsonReader, Progress, RunOutcome, Section } from './types.ts';
 import type { ContentItem } from './downloads.ts';
-import { checkedRow, parseContent, parseObject } from './archive-state.ts';
+import { checkedRow, parseContent } from './archive-state.ts';
 import { clean } from './terminal.ts';
-import { hasId, normaliseCourse, getAllPages, getAccountOverview, courseFromMembership, courseCode, selectCourseIds, selectCourses, normaliseAvailability } from './api.ts';
+import { bindArchive, checkDestination, checkGradeIdentity, checkStudentRecord, inspectOwner } from './ownership.ts';
+import { type CourseQuery, checkBlackboardResponse, reportedFailure, pageMetadata, currentUser, hasId, normaliseCourse, getAllPages, getAccountOverview, courseFromMembership, courseCode, selectCourseIds, selectCourses, normaliseAvailability } from './api.ts';
 import { contentHandler, isVideo, isBlackboardFile, downloadContentFile, embeddedFiles } from './downloads.ts';
 import type { BlackboardSession } from './browser.ts';
 import { AuthenticationRequiredError } from './browser.ts';
-import { baseCourseCode } from './course-paths.ts';
+import { baseCourseCode, liveDestination, type DirectoryCourse, type PathConfig } from './course-paths.ts';
+import { planExport } from './export.ts';
 import { syncRoster } from './roster.ts';
 import { syncAssessmentReviews } from './assessment-reviews.ts';
 import { isRecord, fingerprint, throwIfAborted, safeMessage } from './io.ts';
@@ -17,8 +20,8 @@ type SyncSession = JsonReader & Partial<BinaryReader & Pick<BlackboardSession, '
 export interface SyncOptions {
   session: SyncSession;
   database: ArchiveDatabase;
-  config: Pick<Config, 'downloadDir' | 'deepCheckHours' | 'courseAliases'> & Partial<Pick<Config, 'baseUrl'>>;
-  courseQuery?: string | readonly string[] | null;
+  config: PathConfig & Pick<Config, 'downloadDir' | 'deepCheckHours'> & Partial<Pick<Config, 'baseUrl'>>;
+  courseQuery?: CourseQuery;
   selectedIds?: readonly string[] | null;
   resumeFrom?: number;
   limitCourses?: number;
@@ -41,6 +44,36 @@ function canDownload(session: SyncSession): session is SyncSession & BinaryReade
   return typeof session.getBinary === 'function';
 }
 
+function verifiedSession(session: SyncSession, expected: string, signal?: AbortSignal): SyncSession {
+  const verify = async () => {
+    throwIfAborted(signal);
+    try {
+      if ((await currentUser(session)).id === expected) return;
+    } catch {
+      throwIfAborted(signal);
+      throw new AuthenticationRequiredError('Cannot verify the Blackboard account. Sign in again.');
+    }
+    throw new AuthenticationRequiredError('Blackboard account changed. Sign in again.');
+  };
+  const read = async <T>(request: Promise<T>) => {
+    let result: T;
+    try { result = await request; }
+    catch (error) {
+      fatal(error, signal);
+      await verify();
+      throw error;
+    }
+    await verify();
+    return result;
+  };
+  const checked: SyncSession = {
+    stats: session.stats,
+    getJson: route => read(session.getJson(route))
+  };
+  if (canDownload(session)) checked.getBinary = (route, validators) => read(session.getBinary(route, validators));
+  return checked;
+}
+
 function fileCandidate(json: string, contentId: string) {
   try {
     const item = parseContent(json);
@@ -52,21 +85,41 @@ function statusOf(error: unknown) {
   return isRecord(error) && typeof error.status === 'number' ? error.status : undefined;
 }
 
-export async function syncArchive({ session, database, config, courseQuery, selectedIds, resumeFrom, limitCourses, limitFiles, downloadFiles = false, includeVideos = false, deep = false, roster = false, signal, onProgress: report = () => {} }: SyncOptions) {
+export async function syncArchive({ session, database: source, confirmLegacy, config, courseQuery, selectedIds, resumeFrom, limitCourses, limitFiles, downloadFiles = false, includeVideos = false, deep = false, roster = false, signal, onProgress: report = () => {} }: Omit<SyncOptions, 'database'> & {
+  database: ArchiveDatabase | ((id: string, proposed: string, destinations: DirectoryCourse[]) => ArchiveDatabase);
+  confirmLegacy?: boolean;
+}) {
+  if (resumeFrom !== undefined && typeof source !== 'function') {
+    const { ids } = source.resumeSelection(resumeFrom);
+    const remaining = new Set(ids);
+    if (courseQuery || !ids.length || (selectedIds && (!selectedIds.length || selectedIds.some(id => !remaining.has(id))))) {
+      throw new Error('Resume requires a nonempty subset of the remaining saved course selection.');
+    }
+    selectedIds = selectedIds ? [...selectedIds] : ids;
+  }
   const onProgress: Progress = message => report(safeMessage(clean(message)));
   const sections: Section[] = ['content', 'announcements', 'grades', 'schedule', 'messages', 'discussions', 'assessment-reviews'];
   if (roster) sections.push('roster');
+  const { user, memberships, terms } = await getAccountOverview(session);
+  const termNames = new Map(terms.map(term => [term.id, term.name || term.id]));
+  const accountCourses = memberships.map(courseFromMembership).filter(course => course !== null);
+  let courses = selectedIds ? selectCourseIds(accountCourses, selectedIds) : selectCourses(accountCourses, courseQuery);
+  if (limitCourses) courses = courses.slice(0, limitCourses);
+  if (!courses.length) throw new Error('No courses match this selection.');
+  if ((await currentUser(session)).id !== user.id) throw new Error('Blackboard account changed during selection. Sign in again.');
+  throwIfAborted(signal);
+  const proposed = randomUUID();
+  const destinations = courses.map(course => liveDestination(course, course.termId ? termNames.get(course.termId) : null));
+  const database = typeof source === 'function' ? source(user.id, proposed, destinations) : source;
+  if (typeof source !== 'function') checkDestination(config.downloadDir, inspectOwner(database.db, user.id, confirmLegacy));
+  const { checkCourse } = planExport(database, config, undefined, destinations);
+  bindArchive(database.db, user.id, config.downloadDir, confirmLegacy, proposed);
+  session = verifiedSession(session, user.id, signal);
+  database.recoverInterruptedRuns(resumeFrom);
   const runId = database.startRun();
   const stats = { courses: 0, selected: 0, inaccessible: 0, downloaded: 0, notModified: 0, unchanged: 0, deferredFiles: 0 };
   let reused = 0;
   try {
-    const { user, memberships, terms } = await getAccountOverview(session);
-    database.setMeta('user_id', user.id);
-    const termNames = new Map(terms.map(term => [term.id, term.name || term.id]));
-    const accountCourses = memberships.map(m => 'course' in m || 'courseMembership' in m ? courseFromMembership(m) : normaliseCourse(m))
-      .filter(course => course !== null);
-    let courses = selectedIds ? selectCourseIds(accountCourses, selectedIds) : selectCourses(accountCourses, courseQuery);
-    if (limitCourses) courses = courses.slice(0, limitCourses);
     if (downloadFiles && limitFiles && !resumeFrom) {
       const lastAttempts = new Map(database.db.prepare('SELECT course_id,MAX(run_id) last_run FROM file_checks GROUP BY course_id').all().map(row => {
         const { course_id, last_run } = checkedRow(row, { course_id: 'text', last_run: 'number' });
@@ -89,7 +142,10 @@ export async function syncArchive({ session, database, config, courseQuery, sele
       }
       catch (error) {
         fatal(error, signal);
-        database.upsertCourse(membership, membership.termId ? termNames.get(membership.termId) : null);
+        if (!database.db.prepare('SELECT 1 FROM courses WHERE id=?').get(membership.id)) {
+          checkCourse(liveDestination(membership, membership.termId ? termNames.get(membership.termId) : null));
+          database.upsertCourse(membership, membership.termId ? termNames.get(membership.termId) : null);
+        }
         database.recordSyncError(runId, membership.id, 'course', error);
         const status = statusOf(error);
         const unavailable = status === 403 || status === 404;
@@ -99,6 +155,7 @@ export async function syncArchive({ session, database, config, courseQuery, sele
         continue;
       }
       const termName = (course.termId && termNames.get(course.termId)) || null;
+      checkCourse(liveDestination(course, termName));
       database.upsertCourse(course, termName);
       if (normaliseAvailability(course) === 0) {
         database.recordSyncError(runId, course.id, 'course', new Error('Course is marked unavailable by Blackboard.'));
@@ -118,14 +175,20 @@ export async function syncArchive({ session, database, config, courseQuery, sele
       });
       await section(context, 'grades', () => syncGrades(context, user.id));
       if (database.sections(course.id).find(s => s.section === 'grades')?.status === 'completed') {
-        await section(context, 'assessment-reviews', () => syncAssessmentReviews(context),
+        await section(context, 'assessment-reviews', () => syncAssessmentReviews({ ...context, userId: user.id }),
           database.sections(course.id).find(s => s.section === 'content')?.status !== 'completed');
       } else database.finishSection(runId, course.id, 'assessment-reviews', 'partial');
       await section(context, 'schedule', async () => {
         const payload = await session.getJson(`/learn/api/v1/courses/${encodeURIComponent(course.id)}/schedule`);
         const items: unknown = isRecord(payload) ? payload.results || payload.items : payload;
         if (!Array.isArray(items) || !items.every(isRecord)) throw new Error('Unexpected schedule response; completeness is unknown.');
-        items.forEach((item, index) => database.upsertSchedule(course.id, item, index));
+        const { minimum, next } = pageMetadata(payload, 0);
+        for (const item of items) checkBlackboardResponse(item);
+        const ids = new Set(items.map(scheduleId));
+        if (next || ids.size < minimum || ids.size !== items.length) throw new Error('Incomplete or duplicate schedule records.');
+        writeBatch(database, () => {
+          items.forEach((item, index) => database.upsertSchedule(course.id, item, index));
+        });
       });
       await section(context, 'messages', () => syncMessages(context));
       // If content discovery was partial, an empty forum list proves nothing about absences.
@@ -192,7 +255,9 @@ function fatal(error: unknown, signal?: AbortSignal) { throwIfAborted(signal); i
 function errorCount(database: ArchiveDatabase, runId: number) {
   return checkedRow(database.db.prepare('SELECT COUNT(*) n FROM sync_errors WHERE run_id=?').get(runId), { n: 'number' }).n;
 }
-function pages(ctx: SyncContext, suffix: string) { return getAllPages(ctx.session, `/learn/api/v1/courses/${encodeURIComponent(ctx.course.id)}${suffix}`, { signal: ctx.signal }); }
+function pages(ctx: SyncContext, suffix: string, { distinctIds = true } = {}) {
+  return getAllPages(ctx.session, `/learn/api/v1/courses/${encodeURIComponent(ctx.course.id)}${suffix}`, { signal: ctx.signal, distinctIds });
+}
 async function section<T>(ctx: SyncContext, name: Section, operation: () => Promise<T>, incomplete = false) {
   const { database, runId, course, signal } = ctx;
   throwIfAborted(signal);
@@ -244,9 +309,10 @@ async function syncContent(ctx: SyncContext) {
       const fullCheckDue = !priorSummary?.detail_checked_at || Date.now() - Date.parse(priorSummary.detail_checked_at) > (config.deepCheckHours ?? 24) * 3_600_000;
       const changed = fingerprint({ parentId, item: summary }) !== priorSummary?.fingerprint;
       let item = previous || summary, complete = false;
-      if (deep || changed || !previous || priorSummary?.detail_status !== 'complete' || fullCheckDue) {
+      if (deep || changed || !previous || reportedFailure(previous) || priorSummary?.detail_status !== 'complete' || fullCheckDue) {
         try {
           const detail = await session.getJson(`/learn/api/v1/courses/${encodeURIComponent(course.id)}/contents/${encodeURIComponent(summary.id)}?expand=assignedGroups,selfEnrollmentGroups.group,gradebookCategory`);
+          checkBlackboardResponse(detail);
           if (!hasId(detail) || detail.id !== summary.id) throw new Error('Content detail returned an unexpected ID.');
           database.upsertContent(course.id, parentId, detail, { detailStatus: 'complete' });
           item = detail;
@@ -268,6 +334,7 @@ async function syncContent(ctx: SyncContext) {
         try {
           if (typeof item.contentDetailUrl !== 'string') throw new Error('Invalid linked content URL.');
           const linked = await session.getJson(item.contentDetailUrl);
+          checkBlackboardResponse(linked);
           if (!hasId(linked)) throw new Error('Linked content returned no ID.');
           database.upsertContent(course.id, parentId, linked, { detailStatus: 'complete' }); discover(linked);
           if (isContainer(linked)) queue.push(linked.id);
@@ -281,33 +348,64 @@ function isContainer(item: ContentItem) {
   if (item?.hasChildren) return true;
   return /folder|lesson|module/i.test(contentHandler(item));
 }
+function writeBatch(database: ArchiveDatabase, write: () => void) {
+  database.db.exec('BEGIN IMMEDIATE');
+  try {
+    write();
+    database.db.exec('COMMIT');
+  } catch (error) { database.db.exec('ROLLBACK'); throw error; }
+}
+
+function checkGradeColumn(column: Record<string, unknown>, courseId: string, userId: string) {
+  checkStudentRecord(column, courseId, userId);
+  if (!hasColumnTitle(column) && !hasId(column) && !column.contentId) throw new Error('Invalid grade column.');
+}
+
 async function syncGrades(ctx: SyncContext, userId: string) {
   const { database, course, session, runId, signal } = ctx;
   const columns = new Map<string, Record<string, unknown>>();
-  for (const item of await pages(ctx, `/gradebook/grades?userId=${encodeURIComponent(userId)}`)) {
-    if (item.columnUrl) {
-      try {
-        if (typeof item.columnUrl !== 'string') throw new Error('Invalid grade column URL.');
-        if (!columns.has(item.columnUrl)) {
-          const column = await session.getJson(item.columnUrl);
-          if (!isRecord(column)) throw new Error('Invalid grade column.');
-          columns.set(item.columnUrl, column);
-        }
-        item.gradebookColumn = columns.get(item.columnUrl);
-      }
-      catch (error) {
-        fatal(error, signal); database.recordSyncError(runId, course.id, 'grade-column', error);
-        const id = item.id || item.columnId;
-        if (typeof id === 'string') {
-          const old = database.db.prepare('SELECT json FROM grades WHERE course_id=? AND id=?').get(course.id, id);
-          if (old) item.gradebookColumn = parseObject(checkedRow(old, { json: 'text' }).json).gradebookColumn;
-        }
-      }
+  const grades = await pages(ctx, `/gradebook/grades?userId=${encodeURIComponent(userId)}`, { distinctIds: false });
+  for (const item of grades) {
+    checkGradeIdentity(item, course.id, userId);
+    columnIdentity(item);
+    for (const column of [item.gradebookColumn, item.column]) {
+      if (column == null) continue;
+      if (!isRecord(column)) throw new Error('Invalid embedded grade column.');
+      checkGradeColumn(column, course.id, userId);
     }
-    const gradeId = item.id || item.columnId || (isRecord(item.gradebookColumn) && item.gradebookColumn.id);
-    if (typeof gradeId !== 'string' || !gradeId) throw new Error('Grade returned without an ID.');
-    database.upsertGrade(course.id, item);
+    numericScore(item);
   }
+  async function resolveColumn(item: Record<string, unknown>) {
+    const url = item.columnUrl;
+    if (typeof url !== 'string') throw new Error('Invalid grade column URL.');
+    let column: unknown;
+    try {
+      column = columns.get(url) ?? await session.getJson(url);
+    } catch (error) {
+      fatal(error, signal);
+      database.recordSyncError(runId, course.id, 'grade-column', error);
+      return;
+    }
+    if (!isRecord(column)) throw new Error('Invalid grade column. Previous grades retained.');
+    columnIdentity(item, { gradebookColumn: column });
+    checkGradeColumn(column, course.id, userId);
+    columns.set(url, column);
+    if (!hasColumnTitle(column) && !column.contentId) {
+      database.recordSyncError(runId, course.id, 'grade-column', new Error('Incomplete grade column. Retaining compatible cached details.'));
+    }
+    item.gradebookColumn = mergeColumns(item.column, item.gradebookColumn, column);
+  }
+  const gradeIds = new Set<string>();
+  for (const item of grades) {
+    if (item.columnUrl) await resolveColumn(item);
+    const gradeId = item.id || item.columnId || (isRecord(item.gradebookColumn) && item.gradebookColumn.id);
+    if (typeof gradeId !== 'string' || !gradeId.trim()) throw new Error('Grade returned without an ID.');
+    if (!gradeId.isWellFormed()) throw new Error('Grade ID cannot be archived without losing information.');
+    if (gradeIds.has(gradeId)) throw new Error('Duplicate grade ID after column resolution. Previous grades retained.');
+    gradeIds.add(gradeId);
+  }
+  throwIfAborted(signal);
+  writeBatch(database, () => database.upsertGrades(course.id, grades, userId));
 }
 async function syncMessages(ctx: SyncContext) {
   for (const conversation of await pages(ctx, '/conversations')) {

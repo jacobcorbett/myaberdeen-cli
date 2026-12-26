@@ -143,3 +143,14 @@ test('malformed office documents record a non-leaking failure', t => {
   assert.ok(!result.errors[0].error.includes(os.tmpdir()));
   assert.equal(database.db.prepare('SELECT status FROM text_extractions').get()?.status, 'failed');
 });
+
+test('a different extraction at the same cache path is preserved', t => {
+  const { database, config, add } = fixture(t);
+  const body = Buffer.from('private lecture');
+  add('lecture.txt', body);
+  const cache = path.join(config.stateDir, 'text-cache', hash(body) + '-text-v2.txt');
+  fs.mkdirSync(path.dirname(cache), { recursive: true });
+  fs.writeFileSync(cache, 'keep');
+  assert.equal(extractFiles(database, config).errors.length, 1);
+  assert.equal(fs.readFileSync(cache, 'utf8'), 'keep');
+});

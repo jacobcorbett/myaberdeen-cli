@@ -1,3 +1,4 @@
+import { checkOutput } from './ownership.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
@@ -87,7 +88,8 @@ export function extractFiles(database: Pick<ArchiveDatabase, 'db' | 'fileState'>
       if (text === null) { result.unsupported++; continue; }
       if (!text.trim()) throw new Error('No text extracted; scanned or image-only documents need separate inspection.');
       const target = path.join(config.stateDir, 'text-cache', `${sha256}-${VERSION}.txt`);
-      atomicWrite(target, text);
+      checkOutput(config.stateDir, target);
+      atomicWrite(target, text, { exclusive: true });
       database.db.prepare('INSERT OR REPLACE INTO text_extractions VALUES(?,?,?,?,?,?)').run(sha256, VERSION, target, 'complete', new Date().toISOString(), null);
       result.extracted++;
     } catch (error) {

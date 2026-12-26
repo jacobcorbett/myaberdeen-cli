@@ -29,6 +29,8 @@ function fixture(t: TestContext) {
   const config = { baseUrl: 'https://example.test', downloadDir: path.join(dir, 'downloads'), databasePath: database.path, vaultRoot: path.join(dir, 'vault') };
   fs.mkdirSync(path.join(config.vaultRoot, 'Uni'), { recursive: true });
   let mode = 'complete';
+  const assessment = { id: 'assessment', questionCount: 2 as unknown };
+  let answers: unknown[] | undefined;
   let attempts: Record<string, unknown> = { firstAttemptId: 'attempt', lastAttemptId: 'attempt' };
   const requests: string[] = [];
   const session = { getJson: async (route: string) => {
@@ -38,24 +40,29 @@ function fixture(t: TestContext) {
     if (p.endsWith('/memberships')) return { results: [{ course }] };
     if (p === '/learn/api/v1/courses/course-a') return course;
     if (p.endsWith('/contents/ROOT/children')) return { results: [content] };
-    if (p.endsWith('/contents/test')) return content;
+    if (p.endsWith('/contents/test')) return { ...content, contentDetail: { 'resource/x-bb-asmt-test-link': { test: { assessment } } } };
     if (p.endsWith('/gradebook/grades')) return { results: [{ ...grade, ...attempts }] };
     if (p.endsWith('/gradebook/attempts/attempt')) return { id: 'attempt', courseId: course.id,
+      ...(mode === 'failed-attempt' ? { error: 'Unavailable' } : {}),
       userId: mode === 'wrong-user' ? 'different' : 'user', status: mode === 'in-progress' ? 'IN_PROGRESS' : 'COMPLETED',
       ...(mode === 'restricted' ? { permissions: { viewAttempt: false } } : {}) };
     if (p.endsWith('/assessment/answers')) {
+      if (answers) return { results: answers };
       if (mode === 'denied') throw Object.assign(new Error('Review denied'), { status: 403 });
       if (mode === 'malformed') return { error: 'not a collection' };
       if (mode === 'structured') return { results: [structured, question(2)] };
       // Two pages, including a short page with advertised continuation.
+      if (mode === 'lost-total') return url.searchParams.get('offset') === '0'
+        ? { results: [question(1)], totalCount: 3 } : { results: [question(2)] };
       if (mode === 'short') return { results: [question(1)] };
       return Number(url.searchParams.get('offset')) === 0 ? { results: [question(1)], paging: { count: 2, nextPage: 'next' } } : { results: [question(2)], paging: { count: 2 } };
     }
     return { results: [] };
   } };
   return { database, config, dir, requests, setMode: (value: string) => { mode = value; },
+    review: (count: unknown, items: unknown[]) => { assessment.questionCount = count; answers = items; },
     setAttempts: (value: Record<string, unknown>) => { attempts = value; },
-    run: () => syncArchive({ session, database, config, courseQuery: [course.id] }) };
+    run: (deep = false) => syncArchive({ session, database, config, courseQuery: [course.id], deep }) };
 }
 
 test('sync captures paginated review questions once per referenced completed attempt; repeat is unchanged', async t => {
@@ -70,6 +77,118 @@ test('sync captures paginated review questions once per referenced completed att
   assert.ok(last);
   await f.run();
   assert.deepEqual(f.database.changes({ since: last.id }), []);
+});
+
+test('conflicting grade and embedded column owners stop the batch before any column requests', async t => {
+  const f = fixture(t);
+  f.setAttempts({ firstAttemptId: 'attempt', score: 19 });
+  assert.equal((await f.run()).status, 'completed');
+  const snapshot = () => [
+    f.database.db.prepare('SELECT * FROM grades').all(),
+    f.database.db.prepare("SELECT * FROM record_state WHERE dataset='grades'").all(),
+    f.database.db.prepare("SELECT * FROM archive_changes WHERE dataset='grades'").all(),
+    getAssessmentReviews(f.database)
+  ];
+  const before = snapshot();
+  for (const conflict of [{ userId: 'other' }, { courseId: 'other' }, { gradebookColumn: { courseId: 'other' } }, { column: { userId: 'other' } },
+    { grade: { score: 2, userId: 'other' }, score: undefined }, { displayGrade: { courseId: 'other', score: 2 }, score: undefined }]) {
+    f.requests.length = 0;
+    f.setAttempts({ score: 0, columnUrl: '/column', ...conflict });
+    assert.equal((await f.run()).status, 'partial');
+    assert.deepEqual(snapshot(), before);
+    assert.equal(f.requests.includes('/column'), false);
+  }
+  f.setAttempts({ firstAttemptId: 'attempt', courseId: course.id, score: 0 });
+  assert.equal((await f.run()).status, 'completed');
+  assert.equal(f.database.db.prepare('SELECT score FROM grades').get()?.score, 0);
+});
+
+test('completed reviews retain questions, options and responses on incomplete or conflicting refresh', async t => {
+  const f = fixture(t);
+  const first = question(1), second = question(2);
+  const options = (answersCount: unknown, ...ids: string[]) => ({ ...first,
+    question: { ...first.question, answersCount, answers: ids.map(id => ({ id })) } });
+  const full = options(2, 'a', 'b');
+  f.review(2, [full, second]);
+  assert.equal((await f.run()).status, 'completed');
+  const before = getAssessmentReviews(f.database);
+  for (const [count, answers] of [
+    ['2', [full]], [undefined, [full]], [undefined, [full, question(3)]],
+    [2, [options('2', 'a'), second]], [2, [options(2, 'a', 'a'), second]],
+    [2, [options(undefined, 'a'), second]], [2, [options(null, 'a', 'c'), second]],
+    [2, [{ ...full, userId: 'other' }, second]], [2, [{ ...full, courseId: 'wrong' }, second]],
+    [2, [{ ...full, givenAnswer: { userId: 'other' } }, second]]
+  ] as const) {
+    f.review(count, [...answers]);
+    assert.equal((await f.run(true)).status, 'partial');
+    assert.deepEqual(getAssessmentReviews(f.database), before);
+  }
+  f.review(undefined, [options(undefined, 'b', 'a'), second]);
+  assert.equal((await f.run(true)).status, 'completed');
+});
+
+test('failed review records and malformed options never replace completed answers', async t => {
+  const f = fixture(t);
+  const first = question(1), second = question(2);
+  const choices = first.question.answers.map((option, id) => ({ ...option, id }));
+  const full = { ...first, givenAnswer: [3], question: { ...first.question, answersCount: 2, answers: choices } };
+  f.review(2, [full, second]);
+  assert.equal((await f.run()).status, 'completed');
+  const before = getAssessmentReviews(f.database);
+  const error = 'temporarily unavailable';
+  f.setMode('failed-attempt');
+  f.requests.length = 0;
+  assert.equal((await f.run()).status, 'partial');
+  assert.ok(!f.requests.some(route => route.includes('/assessment/answers')));
+  f.setMode('complete');
+  for (const answer of [
+    { ...full, error, givenAnswer: null },
+    { ...full, givenAnswer: { error } },
+    { ...full, givenAnswer: [{ error }] },
+    { ...full, question: { ...full.question, error } },
+    { ...full, question: { ...full.question, questionText: { ...first.question.questionText, error } } },
+    { ...full, question: { ...first.question, answers: { error } } },
+    { ...full, question: { ...full.question, answers: [null, null] } },
+    { ...full, question: { ...full.question, answers: [choices[0], { answerText: { error } }] } },
+    { ...full, question: { ...full.question, answers: [choices[0], { ...choices[1], error }] } },
+    { ...full, question: { ...full.question, answers: [choices[0], 'invalid'] } }
+  ]) {
+    f.review(2, [answer, second]);
+    assert.equal((await f.run()).status, 'partial');
+    assert.equal(f.database.sections(course.id).find(s => s.section === 'assessment-reviews')?.status, 'partial');
+    assert.deepEqual(getAssessmentReviews(f.database), before);
+  }
+  const revised = { ...first, error: null, givenAnswer: null, question: { ...first.question, answersCount: 2 } };
+  f.review(2, [revised, second]);
+  assert.equal((await f.run()).status, 'completed');
+  assert.deepEqual(getAssessmentReviews(f.database)[0].answers, [revised, second]);
+});
+
+test('older reviews with unavailable options remain readable and can be refreshed', async t => {
+  const f = fixture(t);
+  await f.run();
+  const first = question(1);
+  const legacy = { ...first, error: 'unavailable', givenAnswer: null, question: { ...first.question, answers: [null, null] } };
+  f.database.db.prepare("UPDATE assessment_reviews SET json=json_set(json,'$.answers[0]',json(?))").run(JSON.stringify(legacy));
+  assert.deepEqual(getAssessmentReviews(f.database)[0].answers[0], legacy);
+  assert.equal((await f.run()).status, 'completed');
+  assert.deepEqual(getAssessmentReviews(f.database)[0].answers[0], first);
+});
+
+test('malformed attempt references cannot retire a review when the test link disappears', async t => {
+  const f = fixture(t);
+  await f.run();
+  const before = getAssessmentReviews(f.database);
+  f.requests.length = 0;
+  for (const firstAttemptId of [27, 'a\ud800', '  ']) {
+    f.setAttempts({ firstAttemptId, gradebookColumn: null });
+    assert.equal((await f.run()).status, 'partial');
+    assert.deepEqual(getAssessmentReviews(f.database), before);
+  }
+  assert.equal(f.requests.some(route => route.includes('/gradebook/attempts/')), false);
+  f.setAttempts({ firstAttemptId: null, gradebookColumn: null });
+  assert.equal((await f.run()).status, 'completed');
+  assert.equal(getAssessmentReviews(f.database)[0]._archive.presence, 'historical');
 });
 
 test('malformed attempt references keep the section partial and the previous review current without requesting attempts', async t => {
@@ -116,7 +235,7 @@ test('structured responses and display-only question text survive storage and re
 
 test('denied, malformed and incomplete review refreshes preserve the full previous snapshot and report partial', async t => {
   const f = fixture(t); await f.run();
-  for (const mode of ['denied', 'malformed', 'short']) {
+  for (const mode of ['denied', 'malformed', 'short', 'lost-total']) {
     f.setMode(mode);
     assert.equal((await f.run()).status, 'partial');
     const review = getAssessmentReviews(f.database, [course.id])[0];
@@ -137,6 +256,25 @@ test('restricted and mismatched attempts never fetch answers or replace a comple
     assert.equal(f.requests.some(route => route.includes('/assessment/answers')), false);
     assert.deepEqual(getAssessmentReviews(f.database, [course.id]), before);
   }
+});
+
+test('a referenced completed review stays current if its test link or completion status disappears', async t => {
+  const f = fixture(t);
+  await f.run();
+  const before = getAssessmentReviews(f.database);
+  const previous = f.database.db.prepare('SELECT * FROM grades').all();
+  for (const gradebookColumn of [{}, [], { contentId: 123 }]) {
+    f.setAttempts({ firstAttemptId: 'attempt', gradebookColumn });
+    assert.equal((await f.run()).status, 'partial');
+    assert.deepEqual(f.database.db.prepare('SELECT * FROM grades').all(), previous);
+  }
+  assert.deepEqual(getAssessmentReviews(f.database), before);
+  f.setAttempts({ firstAttemptId: 'attempt' });
+  f.setMode('in-progress');
+  assert.equal((await f.run()).status, 'partial');
+  assert.deepEqual(getAssessmentReviews(f.database), before);
+  f.setMode('complete');
+  assert.equal((await f.run()).status, 'completed');
 });
 
 test('in-progress attempts are never opened for question review', async t => {

@@ -1,8 +1,11 @@
+import { archiveUser, checkGradeIdentity, requireOwner } from './ownership.ts';
+import { liveDestination } from './course-paths.ts';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { normaliseAvailability } from './api.ts';
-import { ArchiveState, checkedRow, migrateState, schemaVersion } from './archive-state.ts';
+import { isCourseId, normaliseAvailability, reportedFailure } from './api.ts';
+import { ArchiveState, checkedRow, migrateState, parseObject, schemaVersion } from './archive-state.ts';
 import { migrateContentHistory, withContentHistory } from './content-history.ts';
 import { isRecord, safeMessage, fileMatches } from './io.ts';
 import { migratePanopto } from './panopto-data.ts';
@@ -39,17 +42,32 @@ function title(value: unknown) {
   return String(value || '');
 }
 
+function preflightFile(file: string) {
+  const sidecar = (suffix: string) => {
+    const stat = fs.lstatSync(file + suffix, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Use a private database and SQLite sidecars without links.');
+    return stat;
+  };
+  sidecar('');
+  const wal = sidecar('-wal'), shm = sidecar('-shm'), journal = sidecar('-journal');
+  if (journal?.size || wal?.size && !shm) {
+    throw new Error('Cannot verify an incomplete SQLite file set without recovery. Preserve the database and all sidecars. Restore a complete backup before retrying.');
+  }
+  return !wal?.size;
+}
+
 export class ArchiveDatabase extends ArchiveState {
   readonly path: string;
   readonly db: DatabaseSync;
   declare readonly backupPath?: string;
 
-  constructor(databasePath: string, { readOnly = false } = {}) {
+  constructor(databasePath: string, { readOnly = false, preflight = false } = {}) {
     super();
     if (!readOnly) fs.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
     this.path = databasePath;
     const existed = fs.existsSync(databasePath);
-    this.db = new DatabaseSync(databasePath, { readOnly });
+    const immutable = preflight && readOnly && preflightFile(databasePath);
+    this.db = new DatabaseSync(immutable ? pathToFileURL(databasePath).href + '?immutable=1' : databasePath, { readOnly });
     if (readOnly) return;
     if (existed && schemaVersion(this.db) < 6) {
       const version = 6;
@@ -220,13 +238,15 @@ export class ArchiveDatabase extends ArchiveState {
   }
 
   upsertCourse(course: Course, termName?: string | null) {
+    if (!isCourseId(course.id)) throw new Error('Invalid course ID in archive update.');
     const now = new Date().toISOString();
+    const destination = liveDestination(course, termName);
     this.db.prepare(`INSERT INTO courses(id,course_code,name,term_id,term_name,available,synced_at,json)
       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       course_code=excluded.course_code,name=excluded.name,term_id=excluded.term_id,term_name=excluded.term_name,
       available=excluded.available,synced_at=excluded.synced_at,json=excluded.json`)
-      .run(course.id, course.courseId || course.externalId || course.id, course.name || '', course.termId || null,
-        termName || null, normaliseAvailability(course),
+      .run(course.id, destination.course_code, destination.name, course.termId || null,
+        destination.term_name, normaliseAvailability(course),
         now, JSON.stringify(course));
   }
 
@@ -257,9 +277,45 @@ export class ArchiveDatabase extends ArchiveState {
   }
 
   upsertGrade(courseId: string, item: Record<string, unknown>) {
+    this.upsertGrades(courseId, [item]);
+  }
+
+  upsertGrades(courseId: string, items: readonly Record<string, unknown>[], current?: string) {
+    requireOwner(this.db, current);
+    const user = archiveUser(this.db);
+    for (const item of items) checkGradeIdentity(item, courseId, user);
+    for (const item of items) this.#writeGrade(courseId, item);
+  }
+
+  #writeGrade(courseId: string, item: Record<string, unknown>) {
+    const id = gradeKey(item);
+    if (typeof id !== 'string' || !id.trim() || !id.isWellFormed()) throw new Error('Invalid grade ID.');
+    const currentColumn = columnIdentity(item);
+    const row = this.db.prepare('SELECT json FROM grades WHERE course_id=? AND id=?').get(courseId, id);
+    if (row) {
+      const stored = parseObject(checkedRow(row, { json: 'text' }).json);
+      if (gradeKey(stored) !== id) throw new Error('Conflicting stored grade ID.');
+      const { contentId } = matchingColumn(stored, item);
+      const previousColumn = matchingColumn(stored).id;
+      if (!!item.id !== !!stored.id && (!currentColumn || !previousColumn)) {
+        throw new Error('Cannot match grade to its previous column. Previous grades retained.');
+      }
+      if (!currentColumn && previousColumn) item = { ...item, columnId: previousColumn };
+      const previous = cachedGrade(stored);
+      const cached = mergeColumns(previous.column, previous.gradebookColumn);
+      const fresh = mergeColumns(item.column, item.gradebookColumn);
+      const details = mergeColumns(flatColumn(previous), cached, flatColumn(item), fresh);
+      if (contentId && !details?.contentId) item = { ...item, _archive: { pendingGradeContentId: contentId } };
+      const previousMaximum = previous.pointsPossible ?? previous.possible;
+      const maximum = item.pointsPossible ?? item.possible ?? fresh?.possible ?? previousMaximum;
+      if (maximum != null && (previousMaximum != null || item.possible != null)) item = { ...item, pointsPossible: maximum };
+      if (details) {
+        if (details.possible != null && fresh?.possible == null && maximum != null) details.possible = maximum;
+        if (cached || fresh) item = { ...item, gradebookColumn: details };
+        else item = { ...item, ...details };
+      }
+    }
     const gradebookColumn = isRecord(item.gradebookColumn) ? item.gradebookColumn : undefined;
-    const id = item.id || item.columnId || gradebookColumn?.id;
-    if (!id) return;
     const column = gradebookColumn || (isRecord(item.column) ? item.column : item);
     this.db.prepare(`INSERT INTO grades(id,course_id,title,due_at,score,status,synced_at,json)
       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(course_id,id) DO UPDATE SET
@@ -270,7 +326,7 @@ export class ArchiveDatabase extends ArchiveState {
   }
 
   upsertSchedule(courseId: string, item: Record<string, unknown>, index: number) {
-    const id = item.id || item.eventId || `${item.start || item.startDate || 'event'}-${index}`;
+    const id = scheduleId(item, index);
     this.db.prepare(`INSERT INTO schedules(id,course_id,title,start_at,end_at,synced_at,json)
       VALUES (?,?,?,?,?,?,?) ON CONFLICT(course_id,id) DO UPDATE SET
       title=excluded.title,start_at=excluded.start_at,end_at=excluded.end_at,synced_at=excluded.synced_at,json=excluded.json`)
@@ -365,8 +421,83 @@ export class ArchiveDatabase extends ArchiveState {
   }
 }
 
-function numericScore(item: Record<string, unknown>) {
+export function scheduleId(item: Record<string, unknown>, index: number) {
+  const id = item.id || item.eventId || `${item.start || item.startDate || 'event'}-${index}`;
+  if (typeof id !== 'string' || !id.isWellFormed()) throw new Error('Invalid schedule ID.');
+  return id;
+}
+
+const columnTitles = ['effectiveColumnName', 'localizedColumnName', 'columnName', 'name', 'title'];
+
+function flatColumn(grade: Record<string, unknown>) {
+  if (!hasColumnTitle(grade) && !grade.dueDate) return;
+  return Object.fromEntries([...columnTitles, 'dueDate'].map(key => [key, grade[key]]));
+}
+
+export function hasColumnTitle(column: Record<string, unknown>) {
+  return columnTitles.some(key => typeof column[key] === 'string' && column[key].trim());
+}
+
+export function mergeColumns(...sources: unknown[]) {
+  let merged: Record<string, unknown> | undefined;
+  for (const source of sources) {
+    if (!isRecord(source)) continue;
+    merged ??= {};
+    if (hasColumnTitle(source)) for (const key of columnTitles) delete merged[key];
+    const values = Object.entries(source).filter(([, value]) => value != null && (typeof value !== 'string' || value.trim()));
+    merged = { ...merged, ...Object.fromEntries(values) };
+  }
+  return merged;
+}
+
+function gradeKey(item: Record<string, unknown>) {
+  if (item.id != null && item.id !== '' && item.id !== 0) return item.id;
+  return item.columnId ?? (isRecord(item.gradebookColumn) && item.gradebookColumn.id);
+}
+
+function cachedGrade(grade: Record<string, unknown>): Record<string, unknown> {
+  if (reportedFailure(grade)) return {};
+  const cached = { ...grade };
+  for (const key of ['grade', 'displayGrade', 'column', 'gradebookColumn']) {
+    if (reportedFailure(cached[key])) delete cached[key];
+  }
+  return cached;
+}
+
+export function columnIdentity(...grades: Record<string, unknown>[]) {
+  for (const item of grades) {
+    if (isRecord(item._archive) && item._archive.pendingGradeContentId != null) throw new Error('Unexpected archive data in grade.');
+    if ([item, item.grade, item.displayGrade].some(reportedFailure)) throw new Error('Blackboard reported a grade error. Previous grades retained.');
+    if ([item.gradebookColumn, item.column].some(reportedFailure)) throw new Error('Invalid grade column.');
+  }
+  return matchingColumn(...grades).id;
+}
+
+function matchingColumn(...grades: Record<string, unknown>[]) {
+  const ids = new Set<string>(), contentIds = new Set<string>();
+  for (const item of grades) {
+    const columns = [item.gradebookColumn, item.column].filter(isRecord);
+    const scores = [item, item.grade, item.displayGrade].filter(isRecord);
+    for (const id of [...scores.map(score => score.columnId), ...columns.map(column => column.id)]) {
+      if (id == null) continue;
+      if (typeof id !== 'string' || !id.trim() || !id.isWellFormed()) throw new Error('Invalid grade column identifier.');
+      ids.add(id);
+    }
+    const pending = isRecord(item._archive) ? item._archive.pendingGradeContentId : undefined;
+    for (const contentId of [...columns.map(column => column.contentId), pending]) {
+      if (contentId == null) continue;
+      if (typeof contentId !== 'string' || !contentId.trim() || !contentId.isWellFormed()) throw new Error('Invalid grade content identifier.');
+      contentIds.add(contentId);
+    }
+  }
+  if (ids.size > 1 || contentIds.size > 1) throw new Error('Conflicting grade columns. Previous grades retained.');
+  return { id: [...ids][0], contentId: [...contentIds][0] };
+}
+
+export function numericScore(item: Record<string, unknown>) {
   const value = item.score ?? (isRecord(item.displayGrade) ? item.displayGrade.score : undefined) ?? (isRecord(item.grade) ? item.grade.score : undefined);
   if (value == null || value === '') return null;
-  return Number.isFinite(Number(value)) ? Number(value) : null;
+  if (typeof value === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value))) return Number(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  throw new Error('Invalid grade score.');
 }

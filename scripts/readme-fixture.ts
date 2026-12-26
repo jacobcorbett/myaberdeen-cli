@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -42,9 +43,10 @@ function installFixture() {
   } satisfies JsonReader & BinaryReader & { open(): Promise<void>; close(): Promise<void> });
 }
 
-function seed(databasePath: string) {
+function seed(databasePath: string, downloads: string) {
   const db = new ArchiveDatabase(databasePath);
   try {
+    bindArchive(db.db, 'student', downloads);
     db.upsertCourse(course, term.name);
     const run = db.startRun();
     storeRecording(db, course.id, {
@@ -53,7 +55,7 @@ function seed(databasePath: string) {
         { start: 5, duration: 7, text: 'A bit can hold one of two values: zero or one.' },
         { start: 12, duration: 8, text: 'Eight bits form a byte, giving 256 possible combinations.' }
       ] } }
-    });
+    }, 'student');
     db.finishSection(run, course.id, 'panopto', 'completed');
     db.finishRun(run, 'completed', 1);
   } finally { db.close(); }
@@ -69,7 +71,7 @@ function capture(root: string) {
     MYAB_DATABASE: path.join(state, 'fixture.sqlite'), MYAB_DOWNLOAD_DIR: downloads,
     MYAB_CHROME: path.join(root, 'no-browser'), MYAB_PROFILE_DIR: path.join(state, 'unused')
   };
-  seed(env.MYAB_DATABASE);
+  seed(env.MYAB_DATABASE, downloads);
 
   function cli(command: string, ...flags: string[]) {
     const args = command === 'demo' ? [command] : [command, '--course', course.courseId, ...flags];

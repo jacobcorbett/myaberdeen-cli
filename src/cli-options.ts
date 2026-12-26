@@ -21,7 +21,7 @@ export const ALLOWED = {
   'panopto-download': [...COMMON, 'id', 'headed', 'dry-run', 'max-bytes'],
   courses: [...COMMON, 'headed', 'limit-courses'],
   sync: [...COMMON, 'headed', 'limit-courses', 'limit-files', 'include-videos', 'download-files', 'dry-run', 'deep', 'roster', 'resume', 'extract', 'panopto', 'limit-recordings'],
-  check: [...COMMON, 'headed', 'limit-courses', 'dry-run', 'deep', 'roster', 'resume', 'extract', 'panopto', 'limit-recordings'],
+  check: [...COMMON, 'confirm-archive-owner', 'headed', 'limit-courses', 'dry-run', 'deep', 'roster', 'resume', 'extract', 'panopto', 'limit-recordings'],
   download: [...COMMON, 'headed', 'limit-courses', 'limit-files', 'include-videos', 'dry-run', 'deep', 'roster', 'resume', 'extract', 'panopto', 'limit-recordings'],
   refresh: [...COMMON, 'headed', 'limit-courses', 'limit-files', 'include-videos', 'dry-run', 'deep', 'roster', 'resume', 'extract', 'panopto', 'limit-recordings'],
   export: [...COMMON, 'dry-run'], 'merge-vault': [...COMMON, 'dry-run', 'keep-duplicates'],
@@ -37,7 +37,7 @@ const numbers = {
   'academic-start-year': 'academicStartYear'
 } as const;
 const flags = {
-  active: 'active', all: 'all', json: 'json', enable: 'enable', disable: 'disable', apply: 'apply',
+  'confirm-archive-owner': 'confirmArchiveOwner', active: 'active', all: 'all', json: 'json', enable: 'enable', disable: 'disable', apply: 'apply',
   headed: 'headed', 'dry-run': 'dryRun', 'include-videos': 'includeVideos', 'download-files': 'downloadFiles',
   deep: 'deep', roster: 'roster', extract: 'extract', panopto: 'panopto', 'keep-duplicates': 'keepDuplicates', live: 'live'
 } as const;
@@ -109,6 +109,7 @@ export function parseArgs(args: string[]): { command: Command; options: CliOptio
   if (options.active) { if (options.profile) throw new Error('Choose --active or --profile.'); options.profile = 'current'; }
   if (options.all && (options.course || options.term || options.profile)) throw new Error('--all cannot be combined with a narrower selection.');
   if (command === 'sync' && options.includeVideos && !options.downloadFiles && !options.resume) throw new Error('--include-videos requires --download-files with sync.');
+  if (options.confirmArchiveOwner && !options.course) throw new Error('--confirm-archive-owner requires an explicit --course.');
   if (options.resume && (options.course || options.term || options.profile || options.all)) throw new Error('--resume uses the original bounded selection.');
   if (['sync', 'check', 'download', 'refresh', 'export', 'merge-vault', 'relocate-files', 'extract', 'panopto-sync', 'panopto-download', 'recordings', 'recording', 'transcript', 'test-reviews', 'roster', 'content-history', ...OFFLINE_READ_COMMANDS].includes(command) && !options.all && !options.course && !options.term && !options.profile && !options.resume) throw new Error('Choose --course, --term, --profile, --active, or explicitly --all.');
   if (command === 'content-history') {
@@ -124,11 +125,16 @@ export function parseArgs(args: string[]): { command: Command; options: CliOptio
   if (options.since && !/^\d+$/.test(options.since)) options.since = new Date(options.since).toISOString();
   return { command, options };
 }
-export function courseQueries(config: Pick<Config, 'profiles' | 'configPath'>, options: CliOptions) {
+export function courseQueries(config: Pick<Config, 'profiles' | 'profileCodes' | 'configPath'>, options: CliOptions) {
   const profile = options.profile ? config.profiles?.[options.profile] : null;
   if (options.profile && (!Array.isArray(profile) || !profile.length || profile.some(x => typeof x !== 'string' || !x.trim()))) throw new Error(`Profile “${options.profile}” needs a nonempty course allowlist in ${config.configPath}. Run: myab setup`);
   if (profile && options.course) throw new Error('Choose a profile or individual courses.');
-  return profile || options.course || null;
+  if (profile && options.profile) {
+    const codes = config.profileCodes && Object.hasOwn(config.profileCodes, options.profile) ? config.profileCodes[options.profile] : undefined;
+    if (codes?.some(code => !profile.includes(code))) throw new Error('Check profileCodes against the saved course selection or repeat setup.');
+    return { profile, codes };
+  }
+  return options.course || null;
 }
 
 export function resumedOptions(options: CliOptions, saved: unknown) {

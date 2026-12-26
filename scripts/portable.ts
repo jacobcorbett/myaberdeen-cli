@@ -6,7 +6,7 @@ export const root = path.resolve(import.meta.dirname, '..');
 export const modules = [
   'api', 'archive-state', 'assessment-reviews', 'browser', 'cli-options', 'cli', 'completion', 'config',
   'content-history', 'course-paths', 'database', 'demo', 'downloads', 'export', 'extract', 'health', 'help',
-  'io', 'merge', 'offline-reading', 'panopto-browser', 'panopto-data', 'panopto-download', 'panopto-sync',
+  'io', 'merge', 'offline-reading', 'ownership', 'panopto-browser', 'panopto-data', 'panopto-download', 'panopto-sync',
   'roster', 'runtime-policy', 'setup', 'sync', 'terminal', 'zip'
 ];
 

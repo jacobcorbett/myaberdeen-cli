@@ -3,18 +3,20 @@ import fs from 'node:fs';
 import { configureHistory, historyStatus, readHistory, pruneHistory } from './content-history.ts';
 import { assertSupportedRuntime } from './runtime-policy.ts';
 import path from 'node:path';
-import { getConfig, getConfigPaths, ConfigurationError, prepareLocalState, requireVault } from './config.ts';
+import { getConfig, getConfigPaths, ConfigurationError, requireVault } from './config.ts';
 import { BlackboardSession, AuthenticationRequiredError } from './browser.ts';
-import { getAccountOverview, courseFromMembership, courseCode, selectCourseIds, selectCourses } from './api.ts';
+import { checkDestination, claimDestination, destinationKey, inspectOwner, requireOwner } from './ownership.ts';
+import { currentUser, getAccountOverview, courseFromMembership, courseCode, selectCourseIds, selectCourses } from './api.ts';
 import { ArchiveDatabase } from './database.ts';
 import { checkedRow, parseContent, parseObject, schemaVersion } from './archive-state.ts';
 import type { Config, CourseRow } from './types.ts';
 import { syncArchive } from './sync.ts';
-import { exportArchive } from './export.ts';
+import { exportArchive, planExport } from './export.ts';
+import { liveDestination, type DirectoryCourse } from './course-paths.ts';
 import { mergeVault, repairLocalIndex } from './merge.ts';
 import { extractFiles } from './extract.ts';
 import { parseArgs, courseQueries, resumedOptions, type CliOptions, type Command } from './cli-options.ts';
-import { acquireLock, safeMessage, throwIfAborted } from './io.ts';
+import { acquireLock, hash, safeMessage, throwIfAborted } from './io.ts';
 import { brief, verifyFiles, relocationPlan, applyRelocation, localDoctor } from './health.ts';
 import { PanoptoClient } from './panopto-browser.ts';
 import { syncPanopto } from './panopto-sync.ts';
@@ -32,6 +34,7 @@ import { clean, diagnostic, plainText, progress, renderBrief, renderChanges, ren
 
 let config: Config, options: CliOptions, command: Command | undefined;
 let release: ReturnType<typeof acquireLock> | undefined;
+let releaseDatabase: ReturnType<typeof acquireLock> | undefined;
 let activeSession: BlackboardSession | null = null;
 const controller = new AbortController();
 const onSignal = (signal: 'SIGINT' | 'SIGTERM') => { controller.abort(new Error(`Cancelled by ${signal}.`)); process.exitCode = signal === 'SIGINT' ? 130 : 143; if (activeSession) activeSession.close().catch(() => {}); };
@@ -49,14 +52,30 @@ try {
   }
   else {
     config = getConfig();
+    if (command === 'repair' && !fs.existsSync(config.databasePath)) throw new Error('No archive to repair. Run myab check --course CODE first.');
+    if (options.folder !== undefined) options.folder = recordingId(options.folder);
     if (command === 'setup' && !options.course && !process.stdin.isTTY) throw new Error('Interactive setup needs a terminal. Use myab setup --course <exact-ID/code> (repeatable) for non-interactive setup.');
     const mutates = ['setup', 'login', 'panopto-login', 'panopto-sync', 'panopto-download', 'sync', 'check', 'download', 'refresh', 'repair', 'extract'].includes(command) || ['export', 'merge-vault'].includes(command) && !options.dryRun || command === 'relocate-files' && options.apply;
     if (mutates || command === 'content-history' && (options.enable || options.disable || options.apply)) release = acquireLock(config.stateDir);
+    if (release && !options.dryRun && !['setup', 'login', 'panopto-login'].includes(command)) {
+      const file = config.databasePath;
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Use a private database file without links.');
+      releaseDatabase = acquireLock(path.dirname(file), '.' + path.basename(file) + '.myab.lock');
+    }
     if (command === 'merge-vault') requireVault(config);
     if (command === 'paths') output(config);
     else if (command === 'setup') {
-      const courses = await withSession(liveCourses);
-      await setup(config, courses, options, { signal: controller.signal });
+      const { courses, owner } = await withSession(async session => {
+        let selectedId: string | undefined;
+        const courses = await liveCourses(session, id => { selectedId = id; });
+        const { id } = await currentUser(session);
+        if (id !== selectedId) throw new AuthenticationRequiredError('Blackboard account changed during setup.');
+        checkProfileOwner(id);
+        if (fs.existsSync(config.databasePath)) preflightSync(id);
+        return { courses, owner: hash(id) };
+      });
+      await setup(config, courses, options, { owner, signal: controller.signal });
     }
     else if (command === 'login') await login();
     else if (command === 'panopto-login') await panoptoLogin();
@@ -86,7 +105,7 @@ try {
   if (error instanceof ConfigurationError && (command === 'paths' || command === 'doctor')) output({ ...getConfigPaths(), configError: safeMessage(error), suggestions: ['Fix the configuration file, then retry. Help and version work without valid configuration.'] });
   else diagnostic(error instanceof Error ? error.message : error);
   if (!controller.signal.aborted) process.exitCode = error instanceof AuthenticationRequiredError ? 2 : 1;
-} finally { if (release) release(); }
+} finally { try { releaseDatabase?.(); } finally { release?.(); } }
 
 function required<T extends string>(value: T | undefined, name: string): T {
   if (!value) throw new Error(`${command} requires ${name}.`);
@@ -97,9 +116,11 @@ function integrity(database: ArchiveDatabase) {
   return checkedRow(database.db.prepare('PRAGMA quick_check').get(), { quick_check: 'text' }).quick_check;
 }
 
-async function liveCourses(session: BlackboardSession): Promise<SetupCourse[]> {
-  const { memberships, terms } = await getAccountOverview(session);
-  const names = new Map(terms.map(t => [t.id, t.name]));
+async function liveCourses(session: BlackboardSession, verify?: (id: string) => void): Promise<SetupCourse[]> {
+  const { user, memberships, terms } = await getAccountOverview(session);
+  checkProfileOwner(user.id);
+  verify?.(user.id);
+  const names = new Map(terms.map(t => [t.id, t.name || t.id]));
   return memberships.map(courseFromMembership).filter(c => c !== null)
     .map(c => ({ ...c, term_name: c.termId ? names.get(c.termId) : undefined }));
 }
@@ -124,22 +145,55 @@ function selected<T extends SetupCourse | CourseRow>(courses: T[]): T[] {
   if (!result.length && (options.course || options.profile || options.term)) throw new Error('No courses match this selection.');
   return result;
 }
-function openDatabase(readOnly = false) {
+function openDatabase(readOnly = false, preflight = false) {
   if (readOnly && !fs.existsSync(config.databasePath)) throw new Error('No local archive yet. Run: myab check --course <code>');
-  const database = new ArchiveDatabase(config.databasePath, { readOnly });
+  const database = new ArchiveDatabase(config.databasePath, { readOnly, preflight });
+  if (options.profile === 'current' && config.currentProfileOwner && readOnly) {
+    try { checkProfileOwner(database.db.prepare("SELECT value FROM meta WHERE key='user_id'").get()?.value); }
+    catch (error) { database.close(); throw error; }
+  }
   if (readOnly && schemaVersion(database.db) < 2 && command !== 'status') { database.close(); throw new Error('Archive needs migration. Run: myab repair'); }
   return database;
 }
+function checkProfileOwner(id: unknown) {
+  if ((command === 'setup' || options.profile === 'current') && config.currentProfileOwner &&
+      (typeof id !== 'string' || hash(id) !== config.currentProfileOwner)) {
+    throw new Error('The saved current profile belongs to another Blackboard account. Check myab paths and use separate settings for this account.');
+  }
+}
+function preflightSync(id: string, destinations?: readonly DirectoryCourse[]) {
+  checkProfileOwner(id);
+  const file = config.databasePath;
+  if (!fs.existsSync(file)) {
+    if (options.confirmArchiveOwner || options.resume || ['-wal', '-shm', '-journal'].some(suffix => fs.existsSync(file + suffix))) throw new Error('Missing archive database. Preserve existing files and check myab paths.');
+    checkDestination(config.downloadDir);
+    if (destinations) planExport(null, config, undefined, destinations);
+    return;
+  }
+  const archive = new ArchiveDatabase(file, { readOnly: true, preflight: true });
+  try {
+    const nonce = inspectOwner(archive.db, id, options.confirmArchiveOwner);
+    checkDestination(config.downloadDir, nonce);
+    if (destinations) planExport(archive, config, undefined, destinations);
+    return nonce;
+  }
+  finally { archive.close(); }
+}
+
 async function localCommand() {
-  const writable = command === 'content-history' && (options.enable || options.disable || options.apply) || command === 'repair' || command === 'extract' || ((command === 'export' || command === 'merge-vault') && !options.dryRun) || command === 'relocate-files' && options.apply;
-  const database = openDatabase(!writable);
+  const writable = command === 'content-history' && (options.enable || options.disable || options.apply) || command === 'repair' || command === 'extract' || command === 'relocate-files' && options.apply;
+  if (writable && options.profile === 'current' && config.currentProfileOwner) openDatabase(true, true).close();
+  const database = openDatabase(!writable, command === 'merge-vault' || command === 'export');
   try {
     if (command === 'repair') {
-      const indexedFiles = config.vaultRoot && fs.existsSync(path.join(config.vaultRoot, 'Uni')) ? repairLocalIndex(database, config) : 0;
+      const hasOwner = database.db.prepare("SELECT 1 FROM meta WHERE key='user_id'").get();
+      const indexedFiles = hasOwner && config.vaultRoot && fs.existsSync(path.join(config.vaultRoot, 'Uni')) ? repairLocalIndex(database, config) : 0;
       output({ indexedFiles, backup: database.backupPath || null, integrity: integrity(database) }); return;
     }
     const courses = selected(archivedCourses(database));
     const courseIds = courses.map(c => c.id);
+    if (command === 'export' || command === 'merge-vault') checkDestination(config.downloadDir, requireOwner(database.db));
+    if (command === 'export' && options.dryRun) planExport(database, config, courseIds);
     if (command === 'content-history') {
       if (schemaVersion(database.db) < 6) throw new Error('Archive needs migration. Run: myab repair');
       if (options.enable || options.disable) output(configureHistory(database, courseIds, !!options.enable));
@@ -212,8 +266,7 @@ async function localCommand() {
     else if (command === 'verify-files') { const result = verifyFiles(database, { courseIds }); output(result); if (result.missing || result.mismatched) process.exitCode = 3; }
     else if (command === 'export') output(options.dryRun ? { dryRun: true, courses: courses.map(c => ({ id: c.id, code: c.course_code })) } : exportArchive(database, config, { courseIds }));
     else if (command === 'merge-vault') {
-      const result = mergeVault(database, config, { courseIds, dryRun: !!options.dryRun, deduplicate: !options.keepDuplicates });
-      if (!options.dryRun) exportArchive(database, config, { courseIds }); output(result);
+      output(mergeVault(database, config, { courseIds, dryRun: !!options.dryRun, refreshExports: true }));
     } else if (command === 'relocate-files') {
       const result = relocationPlan(database, { from: required(options.from, '--from'), to: required(options.to, '--to'), courseIds });
       output(options.apply ? { ...result, updated: applyRelocation(database, result) } : result);
@@ -227,48 +280,64 @@ function reportSyncErrors(database: ArchiveDatabase, runId: number) {
 async function runSync() {
   let database: ArchiveDatabase | undefined;
   try {
-    if (!options.dryRun) { prepareLocalState(config); database = openDatabase(); database.recoverInterruptedRuns(); }
     let resumeIds: string[] | undefined;
     let downloadFiles = command === 'download' || command === 'refresh' || !!options.downloadFiles;
     if (options.resume) {
-      if (!database) database = openDatabase(true);
-      const row = database.db.prepare('SELECT options_json,scope_json FROM sync_runs WHERE id=?').get(options.resume);
-      if (!row) throw new Error('Resume run does not exist.');
-      const run = checkedRow(row, { options_json: 'text', scope_json: 'text' });
-      const saved = parseObject(run.options_json);
-      if (saved.kind === 'panopto') throw new Error('Repeat panopto-sync with its course selection; Blackboard resume cannot resume a Panopto run.');
-      const scope: unknown = JSON.parse(run.scope_json);
-      if (!Array.isArray(scope) || !scope.every((id: unknown): id is string => typeof id === 'string' && !!id.trim())) throw new Error('Invalid saved course selection.');
-      if (!scope.length) throw new Error('This run ended before selecting courses; rerun the original explicit selection.');
-      const finished = new Set(database.db.prepare("SELECT course_id FROM course_runs WHERE run_id=? AND status='completed'").all(options.resume)
-        .map(c => checkedRow(c, { course_id: 'text' }).course_id));
-      resumeIds = scope.filter(id => !finished.has(id));
+      database = openDatabase(true, true);
+      const { saved, ids, status } = database.resumeSelection(options.resume);
+      resumeIds = ids;
       const resumed = resumedOptions(options, saved);
       options = resumed;
       downloadFiles = resumed.downloadFiles;
-      if (!resumeIds.length) { output({ status: 'nothing-to-resume' }); return; }
+      database.close();
+      database = undefined;
+      if (!resumeIds.length) {
+        if (!options.dryRun && status === 'running') {
+          await withSession(async session => {
+            preflightSync((await currentUser(session)).id);
+            database = openDatabase();
+            database.recoverInterruptedRuns(options.resume);
+          });
+        }
+        if (!options.dryRun) console.error('No collection work remains. Exports were not retried. To regenerate them, run myab export with the original course selection.');
+        output({ status: 'nothing-to-resume' });
+        return;
+      }
     }
     await withSession(async session => {
+      let selectedAccount: string | undefined;
       if (options.dryRun || options.term) {
-        const available = await liveCourses(session);
+        const available = await liveCourses(session, id => { selectedAccount = id; preflightSync(id); });
         const courses = (resumeIds ? selectCourseIds(available, resumeIds) : selected(available)).slice(0, options.limitCourses);
+        if (options.dryRun && selectedAccount) preflightSync(selectedAccount, courses.map(c => liveDestination(c, c.term_name)));
         if (options.dryRun) { output({ dryRun: true, downloadFiles, includeVideos: !!options.includeVideos, roster: !!options.roster, courses }); return; }
         resumeIds = courses.map(c => c.id);
       }
-      if (!database) throw new Error('Archive is not open for sync.');
+      const open = (id: string, proposed: string, destinations: DirectoryCourse[]) => {
+        if (selectedAccount && selectedAccount !== id) throw new Error('Blackboard account changed during selection. Sign in again.');
+        const nonce = preflightSync(id, destinations);
+        claimDestination(config.downloadDir, nonce ?? destinationKey(proposed, config.databasePath));
+        database = openDatabase();
+        return database;
+      };
       const result: Awaited<ReturnType<typeof syncArchive>> & {
         panopto?: Awaited<ReturnType<typeof syncPanopto>>;
         extraction?: ReturnType<typeof extractFiles>;
-      } = await syncArchive({ session, database, config, courseQuery: courseQueries(config, options), selectedIds: resumeIds, resumeFrom: options.resume, limitCourses: options.limitCourses, limitFiles: options.limitFiles, downloadFiles, includeVideos: !!options.includeVideos, deep: !!options.deep, roster: !!options.roster, signal: controller.signal, onProgress: progress });
+      } = await syncArchive({ session, database: open, confirmLegacy: options.confirmArchiveOwner, config, courseQuery: courseQueries(config, options), selectedIds: resumeIds, resumeFrom: options.resume, limitCourses: options.limitCourses, limitFiles: options.limitFiles, downloadFiles, includeVideos: !!options.includeVideos, deep: !!options.deep, roster: !!options.roster, signal: controller.signal, onProgress: progress });
+      if (!database) throw new Error('Archive is not open for sync.');
       reportSyncErrors(database, result.runId);
       if (options.panopto) {
         const courses = archivedCourses(database, false).filter(c => result.courseIds.includes(c.id));
-        result.panopto = await syncPanopto({ session, database, config, courses, limitRecordings: options.limitRecordings, signal: controller.signal, onProgress: progress });
+        result.panopto = await syncPanopto({ session, database, config, courses, recoverInterrupted: false, limitRecordings: options.limitRecordings, signal: controller.signal, onProgress: progress });
         reportSyncErrors(database, result.panopto.runId);
         if (result.panopto.status !== 'completed') process.exitCode = 3;
       }
       progress('Writing course exports…');
-      exportArchive(database, config, { courseIds: result.courseIds });
+      try { exportArchive(database, config, { courseIds: result.courseIds }); }
+      catch (error) {
+        console.error('Collection finished but export failed. Resolve the error and run myab export with the original course selection.');
+        throw error;
+      }
       if (options.extract) { result.extraction = extractFiles(database, config, { courseIds: result.courseIds }); if (result.extraction.errors.length) process.exitCode = 3; }
       output(result);
       if (result.errors || result.deferredFiles) process.exitCode = 3;
@@ -354,29 +423,48 @@ async function panoptoLogin() {
   }, { interactive: true });
 }
 async function runPanopto() {
-  const database = openDatabase(!!options.dryRun);
+  let database = openDatabase(true, true);
   try {
     const courses = selected(archivedCourses(database));
     if (!courses.length) throw new Error('No archived courses. Run myab check with a course selection first.');
     if (options.folder && courses.length !== 1) throw new Error('--folder requires exactly one selected course.');
+    if (command === 'panopto-sync') {
+      checkDestination(config.downloadDir, requireOwner(database.db));
+      planExport(database, config, courses.map(c => c.id));
+    }
     if (command === 'panopto-sync' && options.dryRun) { output({ dryRun: true, courses: courses.map(c => ({ id: c.id, code: c.course_code })), folder: options.folder || null, limitRecordings: options.limitRecordings || null }); return; }
     if (command === 'panopto-download') {
       if (courses.length !== 1) throw new Error('panopto-download requires exactly one selected course.');
       const id = recordingId(options.id);
       if (!getRecordings(database, [courses[0].id]).some(r => r.id === id && r.presence !== 'historical')) throw new Error('Recording is not currently archived for this course. Run panopto-sync first.');
     }
-    await withPanoptoSession(async session => {
-      if (command === 'panopto-sync') {
-        database.recoverInterruptedRuns();
-        const result = await syncPanopto({ session, database, config, courses, limitRecordings: options.limitRecordings, folder: options.folder, signal: controller.signal, onProgress: progress });
-        reportSyncErrors(database, result.runId);
-        exportArchive(database, config, { courseIds: courses.map(c => c.id) }); output(result);
-        if (result.status !== 'completed') process.exitCode = 3;
-      } else {
-        const client = new PanoptoClient(session, { signal: controller.signal });
-        try { await client.open(); output(await downloadRecording({ client, database, config, courseId: courses[0].id, id: required(options.id, '--id'), signal: controller.signal, dryRun: !!options.dryRun, maxBytes: options.maxBytes, onProgress: progress })); }
-        finally { await client.close(); }
-      }
+    await withSession(async session => {
+      const verify = async () => {
+        const account = await currentUser(session);
+        const nonce = requireOwner(database.db, account.id);
+        checkDestination(config.downloadDir, nonce);
+        return nonce;
+      };
+      await verify();
+      const client = new PanoptoClient(session, { signal: controller.signal });
+      try {
+        await client.open();
+        const nonce = await verify();
+        if (!options.dryRun) {
+          claimDestination(config.downloadDir, nonce);
+          const writable = openDatabase();
+          database.close();
+          database = writable;
+        }
+        if (command === 'panopto-sync') {
+          const result = await syncPanopto({ client, session, database, config, courses, limitRecordings: options.limitRecordings, folder: options.folder, signal: controller.signal, onProgress: progress });
+          reportSyncErrors(database, result.runId);
+          exportArchive(database, config, { courseIds: courses.map(c => c.id) }); output(result);
+          if (result.status !== 'completed') process.exitCode = 3;
+        } else {
+          output(await downloadRecording({ client, session, database, config, courseId: courses[0].id, id: required(options.id, '--id'), signal: controller.signal, dryRun: !!options.dryRun, maxBytes: options.maxBytes, onProgress: progress }));
+        }
+      } finally { await client.close(); }
     });
   } finally { database.close(); }
 }

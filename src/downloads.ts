@@ -1,3 +1,4 @@
+import { checkCourseOutput, checkOutput, requireDestination } from './ownership.ts';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import type { DefaultTreeAdapterTypes } from 'parse5';
@@ -5,7 +6,7 @@ import type { ArchiveDatabase } from './database.ts';
 import type { BinaryReader, Config, Course } from './types.ts';
 import { parseFragment } from 'parse5';
 import { atomicWrite, errorCode, fileMatches, hash, isRecord } from './io.ts';
-import { baseCourseCode, safeFilename } from './course-paths.ts';
+import { baseCourseCode, liveDestination, rawCourseDirectory, safeFilename } from './course-paths.ts';
 
 // Re-exported so existing importers keep one stable path-safety entry point.
 export { safeFilename };
@@ -93,7 +94,7 @@ export function embeddedFiles(item: ContentItem, baseUrl: string, onInvalid?: ()
 }
 
 export type DownloadDatabase = Pick<ArchiveDatabase, 'upsertFile'>
-  & Partial<Pick<ArchiveDatabase, 'getFile' | 'setFileValidators'>> & {
+  & Partial<Pick<ArchiveDatabase, 'db' | 'getFile' | 'setFileValidators'>> & {
     findLocalFileByHash(sha256: string, courseCode: string): { path: string } | null;
   };
 
@@ -109,10 +110,18 @@ export interface DownloadOptions {
 }
 
 export async function downloadContentFile({ session, database, downloadRoot, course, termName, item, canonicalCourseCode, config = {} }: DownloadOptions) {
+  const directory = rawCourseDirectory({ downloadDir: downloadRoot }, liveDestination(course, termName));
+  const verify = (claim = false) => {
+    if (!database.db) return;
+    requireDestination(database.db, downloadRoot);
+    checkCourseOutput(database.db, downloadRoot, directory, course.id, claim);
+  };
+  verify();
   const sourceUrl = sourceRoute(course.id, item);
   const previous = database.getFile?.(course.id, item.id);
   const verified = previous?.source_url === sourceUrl && fileMatches(previous.local_path, previous.sha256);
   let result = await session.getBinary(sourceUrl, verified ? { etag: previous.etag, lastModified: previous.last_modified } : {});
+  verify();
   if (result.notModified) {
     // A validator is trusted only after a full download established this file/validator pair.
     if (!verified || !previous.local_path || !fileMatches(previous.local_path, previous.sha256)) result = await session.getBinary(sourceUrl);
@@ -127,6 +136,7 @@ export async function downloadContentFile({ session, database, downloadRoot, cou
   const incomingHash = hash(result.body);
   const reused = (target: string) => previous?.local_path !== target || previous?.sha256 !== incomingHash;
   const record = (target: string) => {
+    verify();
     database.upsertFile({ courseId: course.id, contentId: item.id, title: filename, sourceUrl, localPath: target, sha256: incomingHash, byteSize: result.body.length });
     database.setFileValidators?.(course.id, item.id, result);
   };
@@ -135,16 +145,18 @@ export async function downloadContentFile({ session, database, downloadRoot, cou
     record(canonical.path);
     return { downloaded: false, unchanged: true, deduplicated: true, reused: reused(canonical.path), path: canonical.path, bytes: result.body.length };
   }
-  const directory = path.join(downloadRoot, safeFilename(termName || 'No term'), safeFilename(course.courseId || course.externalId || course.id));
+  verify(true);
+  checkOutput(downloadRoot, directory);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  let target = path.join(directory, filename);
+  let target = checkOutput(downloadRoot, path.join(directory, filename));
   try {
     if (hash(await fs.readFile(target)) !== incomingHash) {
       const extension = path.extname(filename);
       target = path.join(directory, `${path.basename(filename, extension)}-${incomingHash}${extension}`);
     }
   } catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
-  const written = atomicWrite(target, result.body);
+  checkOutput(downloadRoot, target);
+  const written = atomicWrite(target, result.body, { exclusive: true, beforePublish: verify });
   record(target);
   return { downloaded: written, unchanged: !written, reused: !written && reused(target), path: target, bytes: result.body.length };
 }

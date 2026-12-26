@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 import type { APIResponse, Browser, BrowserContext, Locator, Page, Request } from 'playwright-core';
 import type { BinaryReader, BinaryResponse, Config, FileValidators, JsonReader } from './types.ts';
-import { hasId } from './api.ts';
+import { hasId, reportedFailure } from './api.ts';
 import { spawn } from 'node:child_process';
 import { prepareLocalState } from './config.ts';
 import { errorCode, isRecord, safeMessage, throwIfAborted } from './io.ts';
@@ -54,6 +54,7 @@ export class BlackboardSession implements JsonReader, BinaryReader {
   private activePage: Page | AuthenticationPage | null = null;
   private browser: Browser | null = null;
   private launcher: ChildProcess | null = null;
+  private verifiedId?: string;
   private closing: Promise<void> | null = null;
   fileRequest: RequestClient | null = null;
   xsrfToken: string | null = null;
@@ -182,10 +183,11 @@ export class BlackboardSession implements JsonReader, BinaryReader {
       }
       if (!this.xsrfToken) throw new AuthenticationRequiredError();
       const user = await this.getJson('/learn/api/v1/users/me?expand=systemRoles,insRoles', { allowAuthError: true });
-      if (!hasId(user) || (user.userName != null && typeof user.userName !== 'string')
+      if (!hasId(user) || reportedFailure(user) || (user.userName != null && typeof user.userName !== 'string')
           || (user.name != null && (!isRecord(user.name) || (user.name.given != null && typeof user.name.given !== 'string')))) {
         throw new AuthenticationRequiredError();
       }
+      this.verifiedId = user.id;
       return user;
     });
   }
@@ -307,8 +309,16 @@ export class BlackboardSession implements JsonReader, BinaryReader {
         throw new AuthenticationRequiredError();
       }
       if (!response.ok?.()) throw new HttpError(response.status(), new URL(url).pathname);
+      if (response.status() === 206 || Object.keys(response.headers()).some(key => key.toLowerCase() === 'content-range')) {
+        throw new Error('Partial Blackboard JSON response. Retry the request.');
+      }
       if (!response.json) throw new Error('Missing JSON response.');
-      try { return await response.json(); } catch { throw new Error(`Invalid JSON from ${new URL(url).pathname}.`); }
+      let data: unknown;
+      try { data = await response.json(); } catch { throw new Error(`Invalid JSON from ${new URL(url).pathname}.`); }
+      if (this.verifiedId && new URL(url).pathname === '/learn/api/v1/users/me' && hasId(data) && data.id !== this.verifiedId) {
+        throw new AuthenticationRequiredError('Blackboard account changed. Sign in again.');
+      }
+      return data;
     } finally { await response.dispose(); }
   }
 

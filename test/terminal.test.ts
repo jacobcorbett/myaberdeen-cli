@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -219,11 +220,12 @@ test('transcript text preserves tabs and joining characters and numeric track ID
   const id = '11111111-1111-1111-1111-111111111111';
   const text = 'byte\t👩‍💻 می‌روم';
   try {
+    bindArchive(db.db, 'student', path.join(path.dirname(database), 'files'));
     db.upsertCourse({ id: 'one', courseId: 'one', name: 'Example' });
     db.startRun();
     storeRecording(db, 'one', { id, title: 'Binary', transcripts: {
       1: { captions: [{ start: 12, duration: 2, text: `\x1b[33m${text}\x1b[0m` }] }
-    } });
+    } }, 'student');
   } finally { db.close(); }
   assert.equal(run('transcript', '--course', 'one', '--id', id), `[00:00:12.000] ${text}\n`);
   function runSubtitle(args: string[]) {
@@ -252,6 +254,7 @@ test('redirected sync reports sanitised diagnostics, counts shared attachments a
   fs.writeFileSync(canonical, 'same');
   const db = new ArchiveDatabase(database);
   try {
+    bindArchive(db.db, 'student', env.MYAB_DOWNLOAD_DIR);
     db.upsertLocalFile({ path: canonical, courseCode: 'CS1000', sha256: hash('same'), byteSize: 4, source: 'test' });
   } finally { db.close(); }
   const preload = path.join(root, 'mock.mts');
@@ -297,11 +300,116 @@ test('redirected sync reports sanitised diagnostics, counts shared attachments a
   assert.ok(!Object.hasOwn(result, 'reused'));
 });
 
+test('active and named profiles keep IDs exact across setup, preview, sync and local export', async t => {
+  const { database, config, env } = fixture(t);
+  const courses = [{ id: '_12_10', courseId: 'CS1000_27' }, { id: 'other', externalId: 'LEGACY-ID' }];
+  const db = new ArchiveDatabase(database);
+  bindArchive(db.db, 'synthetic', env.MYAB_DOWNLOAD_DIR);
+  const pending = db.startRun();
+  db.setScope(pending, [courses[0], { id: 'done' }]);
+  db.courseResult(pending, 'done', 'completed');
+  const unrelated = db.startRun();
+  try { for (const course of courses) db.upsertCourse(course); } finally { db.close(); }
+  fs.writeFileSync(config, JSON.stringify({
+    profiles: { old: ['legacy-id'], partial: ['_12_10', '_12_1'], manual: ['cs1000_27'], fragment: ['CS1000'] },
+    profileCodes: { current: ['legacy-id'], manual: ['cs1000_27'], fragment: ['CS1000'] }
+  }));
+  await setup({ configPath: config }, [{ id: 'legacy-id' }, courses[0]], {}, { ask: async () => '1,2', log() {} });
+  const mock = `
+    import { BlackboardSession } from './src/browser.ts';
+    BlackboardSession.prototype.open = async () => {};
+    BlackboardSession.prototype.getJson = async route => {
+      if (route.includes('/users/me?')) return { id: 'synthetic' };
+      if (route.includes('/memberships?')) return { results: ${JSON.stringify(courses)}.map(course => ({ course })) };
+      if (route.endsWith('/courses/_12_10')) return ${JSON.stringify(courses[0])};
+      return { results: [] };
+    };
+    await import('./src/cli.ts');`;
+  for (const command of ['check', 'export']) {
+    const invoke = (...args: string[]) => spawnSync(process.execPath, ['--input-type=module', '-e', mock, 'cli', command, ...args],
+      { env, encoding: 'utf8', timeout: 15000 });
+    for (const args of [['--active'], ['--active', '--dry-run'], ['--profile', 'old'], ['--profile', 'partial'], ['--profile', 'fragment']]) {
+      const result = invoke(...args);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /saved course selection/i);
+    }
+    const preview = (...args: string[]) => {
+      const result = invoke(...args, '--dry-run');
+      assert.equal(result.status, 0, result.stderr);
+      const rows = jsonObject(result.stdout).courses;
+      assert.ok(Array.isArray(rows));
+      return rows.map((row: unknown) => isRecord(row) && row.id);
+    };
+    assert.deepEqual(preview('--profile', 'manual'), ['_12_10']);
+    assert.deepEqual(preview('--course', 'cs1000_27'), ['_12_10']);
+    assert.deepEqual(preview('--course', '_12_1'), ['_12_10']);
+    assert.deepEqual(preview('--all').sort(), ['_12_10', 'other']);
+  }
+  assert.equal(fs.existsSync(path.join(env.MYAB_DOWNLOAD_DIR, '_archive')), false);
+  const resumed = spawnSync(process.execPath, ['--input-type=module', '-e', mock, 'cli', 'check', '--resume', String(pending)],
+    { env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.deepEqual(jsonObject(resumed.stdout).courseIds, ['_12_10']);
+  const after = new ArchiveDatabase(database, { readOnly: true });
+  try {
+    const status = after.db.prepare('SELECT status FROM sync_runs WHERE id=?');
+    assert.equal(status.get(pending)?.status, 'interrupted');
+    assert.equal(status.get(unrelated)?.status, 'running');
+  } finally { after.close(); }
+});
+
+test('preview and apply reject bare memberships and malformed expanded IDs before course requests or exports', t => {
+  const { database, config, env, root } = fixture(t);
+  const detail = path.join(root, 'unexpected-request');
+  const db = new ArchiveDatabase(database);
+  bindArchive(db.db, 'synthetic', env.MYAB_DOWNLOAD_DIR);
+  const run = db.startRun();
+  try {
+    db.upsertCourse({ id: 'missing', courseId: 'ORIGINAL' });
+    db.setScope(run, [{ id: 'missing' }]);
+    db.finishRun(run, 'partial', 0);
+  } finally { db.close(); }
+  fs.writeFileSync(config, JSON.stringify({ profiles: { current: ['missing'] }, profileCodes: { current: [] } }));
+  const mock = `
+    import fs from 'node:fs';
+    import { BlackboardSession } from './src/browser.ts';
+    BlackboardSession.prototype.open = async () => {};
+    BlackboardSession.prototype.getJson = async route => {
+      if (route.includes('/users/me?')) return { id: 'synthetic' };
+      if (route.includes('/memberships?')) return { results: [JSON.parse(process.env.MEMBER)] };
+      if (route.includes('/courses/')) {
+        fs.writeFileSync(${JSON.stringify(detail)}, 'unexpected');
+        throw Object.assign(new Error('denied'), { status: 403 });
+      }
+      return { results: [] };
+    };
+    await import('./src/cli.ts');`;
+  const bare = { id: 'missing', courseId: 'elsewhere', userId: 'synthetic' };
+  const conflict = { courseId: 'elsewhere', course: { id: 'missing', courseId: 'ORIGINAL' } };
+  for (const [args, member] of [
+    [['--active'], bare], [['--resume', String(run)], bare], [['--all'], { course: { id: '\ud800' } }],
+    [['--active'], conflict], [['--resume', String(run)], { courseMembership: conflict }]
+  ] as const) {
+    for (const flags of [['--dry-run'], []]) {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', mock, 'cli', 'check', ...args, ...flags],
+        { env: { ...env, MEMBER: JSON.stringify(member) }, encoding: 'utf8', timeout: 15000 });
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /saved course selection|Unexpected Blackboard course/);
+    }
+  }
+  assert.equal(fs.existsSync(detail), false);
+  assert.equal(fs.existsSync(path.join(env.MYAB_DOWNLOAD_DIR, '_archive')), false);
+  const after = new ArchiveDatabase(database, { readOnly: true });
+  try { assert.equal(after.db.prepare('SELECT course_code FROM courses WHERE id=?').get('missing')?.course_code, 'ORIGINAL'); }
+  finally { after.close(); }
+});
+
 test('archive text is scoped, preserves JSON defaults, reports stale or unavailable checks and paginates changes', t => {
   const { database, config, run } = fixture(t);
   fs.writeFileSync(config, JSON.stringify({ profiles: { current: ['one'] } }));
   const db = new ArchiveDatabase(database);
   try {
+    bindArchive(db.db, 'student', path.join(path.dirname(database), 'files'));
     db.upsertCourse({ id: 'one', courseId: 'CS1000_27', name: 'Example Computing', isAvailable: true });
     db.upsertCourse({ id: 'two', courseId: 'OTHER', name: 'Outside scope' });
     const id = db.startRun();
@@ -311,7 +419,7 @@ test('archive text is scoped, preserves JSON defaults, reports stale or unavaila
     db.finishSection(id, 'one', 'grades', 'unavailable');
     db.finishSection(id, 'one', 'files', 'limited');
     storeRecording(db, 'one', { id: '11111111-1111-1111-1111-111111111111', title: 'Binary lecture',
-      transcripts: { English: { captions: [{ start: 3601.125, duration: 4, text: 'One \x1b[31mbyte\x1b[0m' }] } } });
+      transcripts: { English: { captions: [{ start: 3601.125, duration: 4, text: 'One \x1b[31mbyte\x1b[0m' }] } } }, 'student');
     db.finishRun(id, 'completed', 1);
   } finally { db.close(); }
   for (const command of ['brief', 'status']) {

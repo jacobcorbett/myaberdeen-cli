@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'myab-history-'));
   const database = new ArchiveDatabase(path.join(dir, 'archive.sqlite'));
   t.after(() => { try { database.close(); } catch { /* Already closed by migration test. */ } fs.rmSync(dir, { recursive: true, force: true }); });
+  bindArchive(database.db, 'synthetic-user', path.join(dir, 'downloads'));
   database.upsertCourse({ id: 'course', courseId: 'EX1000' });
   database.upsertCourse({ id: 'other', courseId: 'EX2000' });
   return { database, dir };

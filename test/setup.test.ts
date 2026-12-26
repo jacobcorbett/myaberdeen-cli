@@ -38,7 +38,7 @@ test('guided setup chooses exact memberships without creating an archive or vaul
   const messages: string[] = [];
   await setup(config, courses, {}, { log: line => messages.push(line), ask: async () => answers.shift() });
   assert.match(messages.join('\n'), /myab paths.*private and unsynced[\s\S]+myab check --active/);
-  assert.deepEqual(read(), { profiles: { current: ['_2_1', '_1_1'] } });
+  assert.deepEqual(read(), { profiles: { current: ['_2_1', '_1_1'] }, profileCodes: { current: [] } });
   assert.equal(fs.existsSync(config.databasePath), false);
   assert.equal(fs.existsSync(config.profileDir), false);
 });
@@ -49,13 +49,13 @@ test('setup preserves custom settings and other profiles, and validates optional
   fs.writeFileSync(config.configPath, JSON.stringify(original));
   const vault = path.join(root, 'vault'); fs.mkdirSync(path.join(vault, 'Uni'), { recursive: true });
   await setup(config, courses, { course: ['CS1000_27'], vault }, quiet);
-  assert.deepEqual(read(), { ...original, profiles: { current: ['_1_1'], other: ['keep'] }, vaultRoot: vault });
+  assert.deepEqual(read(), { ...original, profiles: { current: ['_1_1'], other: ['keep'] }, profileCodes: { current: [] }, vaultRoot: vault });
   assert.equal(getConfig({ MYAB_CONFIG: config.configPath }).vaultRoot, vault);
   await setup(config, courses, {}, { ...quiet, ask: async prompt => {
     assert.match(prompt, /Course numbers/);
     return '2';
   } });
-  assert.deepEqual(read(), { ...original, profiles: { current: ['_2_1'], other: ['keep'] }, vaultRoot: vault });
+  assert.deepEqual(read(), { ...original, profiles: { current: ['_2_1'], other: ['keep'] }, profileCodes: { current: [] }, vaultRoot: vault });
 });
 
 test('cancelled or invalid guided setup leaves existing configuration byte-for-byte intact', async t => {
@@ -73,6 +73,7 @@ test('setup rejects ambiguous course codes and empty memberships without saving'
   const { config } = fixture(t);
   await assert.rejects(setup(config, [...courses, { ...courses[0], id: '_3_1' }], { course: ['CS1000_27'] }, quiet), /exactly one/);
   await assert.rejects(setup(config, [], { course: ['CS1000_27'] }, quiet), /No course memberships/);
+  await assert.rejects(setup(config, [{ id: '\ud800' }], {}, { ...quiet, ask: async () => '1' }), /Invalid course ID/);
   assert.equal(fs.existsSync(config.configPath), false);
 });
 
@@ -110,7 +111,7 @@ test('configuration rejects malformed path, map and profile types without changi
   const { config } = fixture(t);
   for (const value of [
     null, [], { pdftotext: 4 }, { courseDirectories: { example: [] } }, { courseAliases: [] },
-    { profiles: { current: [5] } }, { panoptoFolders: { example: 'folder' } }, { deepCheckHours: '1' }
+    { profiles: { current: [5] } }, { profileCodes: { current: [5] } }, { panoptoFolders: { example: 'folder' } }, { deepCheckHours: '1' }
   ]) {
     const raw = JSON.stringify(value);
     fs.writeFileSync(config.configPath, raw);

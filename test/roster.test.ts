@@ -42,6 +42,7 @@ function fixture(t: TestContext) {
       if (!offset) return { results: [mode === 'updated' ? { ...member(1), user: { ...member(1).user, givenName: 'Changed' } } : member(1)], paging: { count: 2, nextPage: 'next' } };
       if (mode === 'short') return { results: [], paging: { count: 2 } };
       if (mode === 'repeated') return { results: [member(1)], paging: { count: 2 } };
+      if (mode === 'failed-user') return { results: [{ ...member(2), user: { ...member(2).user, error: 'failed' } }], paging: { count: 2 } };
       if (mode === 'bad-identity') return { results: [{ ...member(2), userId: 'other' }], paging: { count: 2 } };
       return { results: [member(2)], paging: { count: 2 } };
     }
@@ -72,7 +73,7 @@ test('Class Register is opt-in; full pagination is archived with names/roles and
 test('denied, malformed, short, repeated and inconsistent refreshes retain all prior members and timestamps', async t => {
   const f = fixture(t); await f.run();
   const before = f.read().members;
-  for (const mode of ['denied', 'malformed', 'short', 'repeated', 'bad-identity']) {
+  for (const mode of ['denied', 'malformed', 'short', 'repeated', 'bad-identity', 'failed-user']) {
     f.setMode(mode);
     assert.equal((await f.run()).status, 'partial');
     assert.deepEqual(f.read().members, before);

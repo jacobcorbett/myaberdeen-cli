@@ -1,4 +1,4 @@
-import { getAllPages, hasId } from './api.ts';
+import { checkBlackboardResponse, getAllPages, hasId } from './api.ts';
 import { checkedRow, parseObject, schemaVersion } from './archive-state.ts';
 import type { ArchiveState, Provenance } from './archive-state.ts';
 import { isRecord, throwIfAborted } from './io.ts';
@@ -44,6 +44,7 @@ export function normaliseRoster(items: readonly unknown[], courseId: string) {
         ids.has(item.id) || users.has(item.userId) || typeof item.role !== 'string' || !item.role) {
       throw new Error('Incomplete or inconsistent Class Register; previous snapshot retained.');
     }
+    checkBlackboardResponse(item.user, item.courseRole);
     const givenName = string(item.user.givenName), familyName = string(item.user.familyName);
     // preferredDisplayName is an enum (for example GIVEN_NAME), not a name.
     const displayName = [givenName, familyName].filter(Boolean).join(' ');
