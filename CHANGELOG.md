@@ -9,6 +9,7 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 ### Fixed
 
 - Resume checks the exact saved course IDs and stops if a remaining course is unavailable. It can no longer substitute a partial match.
+- Reject partial Blackboard file responses before saving them or replacing a verified download and its validators.
 - Honour owner-enabled squash auto-merge requests after required CI and review gates pass, using the owner credential without weakening protected-ref rules.
 
 - Raise the source minimum and portable build pin to Node 26.15.0. Update older Node 26 installations before running from source.

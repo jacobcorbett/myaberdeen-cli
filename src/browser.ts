@@ -321,16 +321,23 @@ export class BlackboardSession implements JsonReader, BinaryReader {
     }, { fileRedirects: true });
     try {
       if (response.status() === 401) throw new AuthenticationRequiredError();
-      const validators = { etag: response.headers().etag || null, lastModified: response.headers()['last-modified'] || null };
+      const headers = response.headers();
+      const validators = { etag: headers.etag || null, lastModified: headers['last-modified'] || null };
       if (response.status() === 304) { this.stats.notModified++; return { notModified: true, ...validators }; }
-      if (!response.ok?.()) throw new HttpError(response.status(), new URL(url).pathname);
+      if (response.status() !== 200 || !response.ok?.()) throw new HttpError(response.status(), new URL(url).pathname);
+      if (headers['content-range'] !== undefined) throw new Error('Unexpected byte range in Blackboard file response.');
       if (!response.body || !response.url) throw new Error('Missing file response.');
       const body = Buffer.from(await response.body());
+      const length = headers['content-length'];
+      const encoding = headers['content-encoding']?.trim().toLowerCase();
+      if (length !== undefined && (!encoding || encoding === 'identity') && (!/^\d+$/.test(length) || Number(length) !== body.length)) {
+        throw new Error('Unexpected Blackboard file length.');
+      }
       this.stats.fileBytes += body.length;
       return {
         body, ...validators,
-        contentType: response.headers()['content-type'] || '',
-        disposition: response.headers()['content-disposition'] || '',
+        contentType: headers['content-type'] || '',
+        disposition: headers['content-disposition'] || '',
         finalUrl: response.url()
       };
     } finally { await response.dispose(); }

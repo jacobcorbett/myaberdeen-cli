@@ -31,8 +31,8 @@
   },
   {
     "id": "downloads",
-    "code": ["src/downloads.ts", "src/course-paths.ts", "src/io.ts"],
-    "tests": ["test/regressions.test.ts", "test/reliability-032.test.ts", "test/output-fixes.test.ts"],
+    "code": ["src/downloads.ts", "src/course-paths.ts", "src/io.ts", "src/browser.ts"],
+    "tests": ["test/regressions.test.ts", "test/reliability-032.test.ts", "test/output-fixes.test.ts", "test/partial-download.test.ts"],
     "docs": ["docs/usage.md"]
   },
   {
