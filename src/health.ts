@@ -5,7 +5,7 @@ import { lockStatus, fileMatches } from './io.ts';
 import { changeRow, checkedRow } from './archive-state.ts';
 import type { ArchiveDatabase } from './database.ts';
 import type { Config, CourseRow, Section, SectionStatus } from './types.ts';
-import { getRecordings, searchRecordings, hasPanopto } from './panopto-data.ts';
+import { recordingSummariesByCourse, hasPanopto } from './panopto-data.ts';
 
 type Archive = Pick<ArchiveDatabase, 'db'>;
 type BriefArchive = Pick<ArchiveDatabase, 'db' | 'sections' | 'fileState' | 'provenance'>;
@@ -27,6 +27,7 @@ export function brief(database: BriefArchive, config: Pick<Config, 'databasePath
   const courses = database.db.prepare('SELECT * FROM courses ORDER BY course_code').all()
     .filter(c => !courseIds || (typeof c.id === 'string' && courseIds.includes(c.id))).map(courseRow);
   const cursor = checkedRow(database.db.prepare('SELECT MAX(id) id FROM archive_changes').get(), { id: 'number?' }).id || 0;
+  const recordings = recordingSummariesByCourse(database, courses.map(course => course.id));
   return { offline: true, asOf: new Date().toISOString(), cursor, database: config.databasePath,
     courses: courses.map(course => {
       const sections = database.sections(course.id);
@@ -47,7 +48,7 @@ export function brief(database: BriefArchive, config: Pick<Config, 'databasePath
         .map(row => checkedRow(row, { dataset: 'text', presence: 'text', count: 'number' }));
       return { id: course.id, code: course.course_code, name: course.name, available: course.available, courseCheckedAt: course.synced_at,
         stale: staleSections.length > 0, staleSections, sectionFreshness, inaccessibleSections: sections.filter(s => s.status === 'unavailable').map(s => s.section),
-        recordings: searchRecordings(getRecordings(database, [course.id])),
+        recordings: recordings.get(course.id) ?? [],
         sections, counts: states, extractedText: extractions, lastTextExtractionAt: extractions.map(x => x.updated_at).sort().at(-1) || null, filesCheckedAt: sections.find(s => s.section === 'files')?.checked_at || null,
         files: files.map(f => ({ id: f.content_id, title: f.title, presence: database.fileState(course.id, f.content_id).presence, path: f.local_path, exists: !!f.local_path && fs.existsSync(f.local_path) })),
         recentChanges: database.db.prepare('SELECT * FROM archive_changes WHERE course_id=? ORDER BY id DESC LIMIT 20').all(course.id).map(changeRow).reverse() };

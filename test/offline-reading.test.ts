@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,6 +18,7 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'myab-offline-reading-'));
   const filename = path.join(dir, 'archive.sqlite');
   const database = new ArchiveDatabase(filename);
+  bindArchive(database.db, 'student', path.join(dir, 'downloads'));
   t.after(() => { try { database.close(); } catch (e) { if (errorCode(e) !== 'ERR_INVALID_STATE') throw e; } fs.rmSync(dir, { recursive: true, force: true }); });
   const run = database.startRun();
   for (const course of courses) {
@@ -71,6 +73,89 @@ test('filters run before per-course limits, dates sort by instant, and messages 
   assert.equal(readCourseItems(f.database, [f.courses[0]], 'messages', { id: 'same-message-id' })[0].items.length, 2);
   assert.equal(readCourseItems(f.database, [f.courses[0]], 'messages', { search: 'conversation-two' })[0].items.length, 1);
   assert.equal(readCourseItems(f.database, [f.courses[0]], 'announcements', { search: 'hidden-script' })[0].items.length, 0);
+});
+
+test('exact reads use the same snapshot for course totals and matches across a concurrent refresh', t => {
+  const { database: writer, courses: [course], filename } = fixture(t);
+  const reader = new ArchiveDatabase(filename, { readOnly: true });
+  try {
+    const prepare = reader.db.prepare.bind(reader.db);
+    let inserted = false;
+    t.mock.method(reader.db, 'prepare', (sql: string) => {
+      const statement = prepare(sql);
+      if (/FROM messages i/.test(sql)) {
+        const all = statement.all.bind(statement);
+        t.mock.method(statement, 'all', (...args: string[]) => {
+          const records = all(...args);
+          if (!inserted) {
+            writer.upsertMessage(course.id, 'new', { id: 'same-message-id' });
+            inserted = true;
+          }
+          return records;
+        });
+      }
+      return statement;
+    });
+    const read = () => readCourseItems(reader, [course], 'messages', { id: 'same-message-id' })[0];
+    const first = read();
+    assert.equal(inserted, true);
+    assert.deepEqual([first.totalItems, first.matchedItems], [2, 2]);
+    assert.equal(reader.db.isTransaction, false);
+    const next = read();
+    assert.deepEqual([next.totalItems, next.matchedItems], [3, 3]);
+  } finally { reader.close(); }
+});
+
+test('exact reads only parse matching rows and leave caller transactions intact on failure', t => {
+  const { database, courses: [course] } = fixture(t);
+  database.db.prepare("UPDATE announcements SET json='invalid' WHERE course_id=? AND id='newer'").run(course.id);
+  const read = (id?: string) => readCourseItems(database, [course], 'announcements', { id })[0];
+  const selected = read('same-id');
+  assert.equal(selected.totalItems, 2);
+  assert.equal(selected.items.length, 1);
+  assert.throws(() => read('newer'), SyntaxError);
+  assert.equal(database.db.isTransaction, false);
+  database.db.exec('BEGIN');
+  try {
+    assert.throws(() => read(), SyntaxError);
+    assert.equal(database.db.isTransaction, true);
+  } finally { database.db.exec('ROLLBACK'); }
+});
+
+test('offline reads batch context and provenance and count the whole course before exact ID filtering', t => {
+  const { database, courses: [course] } = fixture(t);
+  for (let i = 0; i < 100; i++) database.upsertMessage(course.id, 'missing', { id: String(i) });
+  database.finishSection(database.startRun(), course.id, 'messages', 'completed');
+  const prepare = t.mock.method(database.db, 'prepare');
+  const [limited] = readCourseItems(database, [course], 'messages', { id: 'same-message-id', search: 'example', limit: 1 });
+  assert.ok(prepare.mock.callCount() <= 4);
+  assert.equal(limited.totalItems, 102);
+  assert.equal(limited.matchedItems, 2);
+  assert.deepEqual(limited.items.map(item => [item._context.conversationId, item._archive.presence]), [['conversation-one', 'historical']]);
+  prepare.mock.resetCalls();
+  const [all] = readCourseItems(database, [course], 'messages');
+  assert.ok(prepare.mock.callCount() <= 4);
+  const orphan = all.items.find(item => item.id === '0');
+  assert.ok(orphan);
+  assert.equal(orphan._context.conversation, null);
+  assert.deepEqual(orphan._archive, { presence: 'unknown', last_seen_at: orphan._archive.archivedAt, archivedAt: orphan._archive.archivedAt });
+  for (const command of OFFLINE_READ_COMMANDS) {
+    const [missing] = readCourseItems(database, [course], command, { id: "' OR 1=1 --" });
+    assert.equal(missing.totalItems, command === 'messages' ? 102 : 2);
+    assert.equal(missing.matchedItems, 0);
+  }
+});
+
+test('exact discussion IDs keep distinct forum history and search context', t => {
+  const { database, courses: [course] } = fixture(t);
+  const run = database.startRun();
+  database.upsertDiscussionPost(course.id, 'forum:two', { id: 'reply', body: 'Second forum' });
+  database.finishSection(run, course.id, 'discussions', 'completed');
+  const [result] = readCourseItems(database, [course], 'discussions', { id: 'reply' });
+  assert.equal(result.totalItems, 3);
+  assert.deepEqual(result.items.map(i => [i._context.forumId, i._archive.presence]), [['forum-one', 'historical'], ['forum:two', 'current']]);
+  const [selected] = readCourseItems(database, [course], 'discussions', { id: 'reply', search: 'FORUM:TWO' });
+  assert.deepEqual(selected.items, [result.items[1]]);
 });
 
 test('readable output strips HTML, preserves paragraphs and zero scores, and labels message/discussion relationships', t => {

@@ -1,5 +1,5 @@
 import type { APIRequestContext, APIResponse, BrowserContext, Page, Response } from 'playwright-core';
-import type { Config } from './types.ts';
+import type { Config, JsonReader } from './types.ts';
 import type { Recording, Transcript } from './panopto-data.ts';
 import { AuthenticationRequiredError } from './browser.ts';
 import { PANOPTO_ORIGIN, recordingId, viewerUrl, normaliseCaptions, normaliseDuration, isList, isFiniteNumber } from './panopto-data.ts';
@@ -14,7 +14,7 @@ type PanoptoContext = Pick<BrowserContext, 'newPage' | 'cookies'> & {
   request: { post(url: string, options: PostOptions): Promise<ReadResponse> };
 };
 
-export interface PanoptoSession {
+export interface PanoptoSession extends JsonReader {
   config: Pick<Config, 'baseUrl'>;
   context: PanoptoContext | null;
 }
@@ -22,6 +22,10 @@ export interface PanoptoSession {
 interface SessionRow {
   Id: string;
   FolderName?: string | null;
+}
+
+function hasContentRange(response: Pick<ReadResponse, 'headers'>) {
+  return Object.keys(response.headers()).some(name => name.toLowerCase() === 'content-range');
 }
 
 function hasDelivery(value: unknown): value is { Delivery: Record<string, unknown> } & Record<string, unknown> {
@@ -52,6 +56,7 @@ export function panoptoAuthRequired() {
 // No OAuth client, copied credentials, or cross-origin Blackboard headers.
 export class PanoptoClient {
   readonly context: PanoptoContext;
+  readonly blackboard: JsonReader;
   private readonly baseUrl: string;
   private readonly signal?: AbortSignal;
   private readonly interactive: boolean;
@@ -59,6 +64,7 @@ export class PanoptoClient {
 
   constructor(session: PanoptoSession, { signal, interactive = false }: { signal?: AbortSignal; interactive?: boolean } = {}) {
     if (!session.context) throw new Error('Open the browser session before accessing Panopto.');
+    this.blackboard = session;
     this.baseUrl = session.config.baseUrl;
     this.context = session.context;
     this.signal = signal;
@@ -128,6 +134,7 @@ export class PanoptoClient {
           await this.page.waitForTimeout(Math.min(10_000, Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1000 * (attempt + 1))); continue;
         }
         if (status !== 200) throw new Error(`Panopto read failed (HTTP ${status}).`);
+        if (hasContentRange(response)) throw new Error('Partial Panopto JSON response. Retry the request.');
         try { return await response.json(); } catch { throw panoptoAuthRequired(); }
       } finally { await response.dispose(); }
     }
@@ -135,6 +142,7 @@ export class PanoptoClient {
   async sessions({ query = null, folder = null }: { query?: string | null; folder?: string | null } = {}) {
     if (!query && !folder) throw new Error('Panopto enumeration requires an explicit course search or folder.');
     const results: SessionRow[] = [], seen = new Set<string>(), subfolders = new Set<string>();
+    let advertised = 0;
     for (let page = 0; page < 200; page++) {
       const payload = await this.readJson('/Panopto/Services/Data.svc/GetSessions', { data: { queryParameters: {
         query, sortColumn: 1, sortAscending: false, maxResults: 25, page, startDate: null, endDate: null,
@@ -143,20 +151,25 @@ export class PanoptoClient {
         includeArchivedStateCount: false, sessionListOnlyArchived: false, includePlaylists: false
       } } });
       const data = isRecord(payload) ? payload.d : undefined;
+      checkPanoptoResponse(payload);
+      checkPanoptoResponse(data);
       if (!isRecord(data) || !isList(data.Results) || typeof data.TotalNumber !== 'number'
         || !Number.isSafeInteger(data.TotalNumber) || data.TotalNumber < 0) throw new Error('Unexpected Panopto session-list response; completeness is unknown.');
       for (const child of optionalRows(data.Subfolders)) {
         if (!isRecord(child)) throw new Error('Invalid Panopto subfolder.');
+        checkPanoptoResponse(child);
         subfolders.add(recordingId(child.ID || child.Id || child.FolderID));
       }
       for (const item of data.Results) {
         if (!isRecord(item)) throw new Error('Invalid Panopto session.');
+        checkPanoptoResponse(item);
         optionalText(item.FolderName);
         const id = recordingId(item.DeliveryID);
         if (seen.has(id)) throw new Error('Panopto pagination repeated a recording; completeness is unknown.');
         seen.add(id); results.push({ ...item, Id: id });
       }
-      if (results.length >= data.TotalNumber) return Object.assign(results, { subfolders: [...subfolders] });
+      advertised = Math.max(advertised, data.TotalNumber);
+      if (results.length >= advertised) return Object.assign(results, { subfolders: [...subfolders] });
       if (!data.Results.length) throw new Error('Panopto pagination ended before the advertised total.');
     }
     throw new Error('Panopto pagination limit reached; completeness is unknown.');
@@ -185,12 +198,20 @@ export class PanoptoClient {
   async recording(id: string) {
     id = recordingId(id);
     const payloads: unknown[] = [], pending: Promise<void>[] = [];
+    let partial = false;
+    const checkDelivery = () => {
+      if (partial) throw new Error('Partial Panopto delivery response.');
+    };
     const listener = (response: Response) => {
       const u = new URL(response.url());
       if (u.origin !== PANOPTO_ORIGIN || u.pathname !== '/Panopto/Pages/Viewer/DeliveryInfo.aspx') return;
+      if (response.status() !== 200 || hasContentRange(response)) { partial = true; return; }
       pending.push((async () => {
-        if (response.status() !== 200) return;
-        try { payloads.push(await response.json()); } catch { /* Checked below, never save a login/error page. */ }
+        try {
+          const payload: unknown = await response.json();
+          checkPanoptoResponse(payload);
+          payloads.push(payload);
+        } catch { partial = true; }
       })());
     };
     this.page.on('response', listener);
@@ -200,11 +221,20 @@ export class PanoptoClient {
       while (Date.now() < deadline) {
         throwIfAborted(this.signal);
         await Promise.allSettled(pending);
+        checkDelivery();
         const meta = payloads.find(hasDelivery);
         if (meta && (!meta.Delivery.HasCaptions || payloads.some(isList))) break;
         await this.page.waitForTimeout(250);
       }
-      return await readDelivery(this, id, payloads);
+      const received = payloads.length;
+      const delivery = await readDelivery(this, id, payloads);
+      await Promise.allSettled(pending);
+      checkDelivery();
+      for (const payload of payloads.slice(received)) {
+        if (hasDelivery(payload)) checkPanoptoResponse(payload.Delivery);
+        if (isList(payload)) checkViewerCaptions(payload, delivery.record.transcripts);
+      }
+      return delivery;
     } catch (error) {
       if (error instanceof AuthenticationRequiredError || error instanceof PanoptoAccessError || this.signal?.aborted) throw error;
       // Playwright errors can contain signed SSO/media URLs and request data.
@@ -214,20 +244,58 @@ export class PanoptoClient {
   async close() { await this.activePage?.close(); }
 }
 
+function checkPanoptoResponse(value: unknown) {
+  if (!isRecord(value)) return;
+  for (const [key, field] of Object.entries(value)) {
+    const error = /^(?:errors?|errorCode|errorMessage|hasErrors?|isError|isPartial)$/i.test(key);
+    if (error && field && field !== '0' && !(isList(field) && !field.length)
+      || /^(?:success|isSuccess|isSuccessful)$/i.test(key) && field === false) {
+      throw new Error('Panopto reported an error. Previous recordings and captions retained.');
+    }
+  }
+}
+
+function captionTrack(rows: unknown) {
+  if (isList(rows)) rows.forEach(checkPanoptoResponse);
+  const captions = normaliseCaptions(rows);
+  if (!captions.length || captions.some(cue => !cue.text.trim())) throw new Error('Incomplete Panopto captions; previous transcript retained.');
+  return captions;
+}
+
+function checkViewerCaptions(rows: unknown[], transcripts: Record<string, Transcript>) {
+  const tracks = Object.values(transcripts);
+  if (!tracks.length && !rows.length) return;
+  const count = captionTrack(rows).length;
+  if (!tracks.some(track => track.captions.length >= count)) {
+    throw new Error('Fewer captions than the Panopto viewer returned; previous transcript retained.');
+  }
+}
+
 export async function readDelivery(client: Pick<PanoptoClient, 'readJson'>, id: string, payloads: readonly unknown[]) {
   const raw = payloads.find(hasDelivery);
   if (!raw) throw new PanoptoAccessError('Panopto did not expose recording metadata; it may be unavailable or require sign-in.');
   const d = raw.Delivery;
   if (recordingId(d.PublicID) !== id) throw new Error('Panopto returned a different recording; nothing was archived.');
   if (d.HasCaptions !== undefined && typeof d.HasCaptions !== 'boolean') throw new Error('Invalid caption availability.');
-  if (d.HasCaptions && !payloads.some(isList)) throw new Error('Panopto captions did not load; existing transcript retained.');
-  const transcripts: Record<string, Transcript> = {};
-  for (const track of optionalRows(d.AvailableCaptions)) {
-    if (!isRecord(track) || typeof track.Language !== 'number' || !Number.isSafeInteger(track.Language)) throw new Error('Unknown caption language.');
-    const captionRows = await client.readJson('/Panopto/Pages/Viewer/DeliveryInfo.aspx', { form: { deliveryId: id, getCaptions: 'true', language: String(track.Language), responseType: 'json' } });
-    transcripts[String(track.Language)] = { language: track.Language, automatic: track.ShowDisclaimer === true, captions: normaliseCaptions(captionRows) };
+  for (const payload of payloads) {
+    checkPanoptoResponse(payload);
+    if (hasDelivery(payload)) checkPanoptoResponse(payload.Delivery);
   }
-  if (d.HasCaptions && !Object.keys(transcripts).length) throw new Error('Caption languages were missing; previous transcript retained.');
+  const languages = optionalRows(d.AvailableCaptions);
+  const viewer = payloads.filter(isList);
+  if (d.HasCaptions && !viewer.length) throw new Error('Panopto captions did not load; existing transcript retained.');
+  if (!languages.length && (d.HasCaptions || viewer.some(rows => rows.length))) throw new Error('Caption languages were missing; previous transcript retained.');
+  if (languages.length && d.HasCaptions === false) throw new Error('Conflicting Panopto caption availability.');
+  const transcripts: Record<string, Transcript> = {};
+  for (const track of languages) {
+    checkPanoptoResponse(track);
+    if (!isRecord(track) || typeof track.Language !== 'number' || !Number.isSafeInteger(track.Language)) throw new Error('Unknown caption language.');
+    const language = String(track.Language);
+    if (Object.hasOwn(transcripts, language)) throw new Error('Repeated Panopto caption language.');
+    const captionRows = await client.readJson('/Panopto/Pages/Viewer/DeliveryInfo.aspx', { form: { deliveryId: id, getCaptions: 'true', language, responseType: 'json' } });
+    transcripts[language] = { language: track.Language, automatic: track.ShowDisclaimer === true, captions: captionTrack(captionRows) };
+  }
+  for (const rows of viewer) checkViewerCaptions(rows, transcripts);
   const downloadUrl = optionalText(raw.DownloadUrl) ?? null;
   const record = {
     id, url: viewerUrl(id), title: optionalText(d.SessionName) || '', description: optionalText(d.SessionAbstract) || '',
@@ -244,7 +312,7 @@ export async function readDelivery(client: Pick<PanoptoClient, 'readJson'>, id: 
       return [{ start: x.Time, title: optionalText(x.Caption) || '', type, sequence: optionalNumber(x.ObjectSequenceNumber) || null }];
     }),
     transcripts,
-    hasCaptions: !!d.HasCaptions, downloadable: !!downloadUrl,
+    hasCaptions: languages.length > 0, downloadable: !!downloadUrl,
     playback: { position: optionalNumber(raw.LastViewingPosition) ?? null, percentCompleted: optionalNumber(raw.CompletionPercentage) ?? null }
   } satisfies Recording;
   // Raw responses contain user identifiers and expiring URLs: never persist them.

@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 import type { APIResponse, Browser, BrowserContext, Locator, Page, Request } from 'playwright-core';
 import type { BinaryReader, BinaryResponse, Config, FileValidators, JsonReader } from './types.ts';
-import { hasId } from './api.ts';
+import { hasId, reportedFailure } from './api.ts';
 import { spawn } from 'node:child_process';
-import { chromium, request as apiRequest } from 'playwright-core';
 import { prepareLocalState } from './config.ts';
 import { errorCode, isRecord, safeMessage, throwIfAborted } from './io.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -55,6 +54,7 @@ export class BlackboardSession implements JsonReader, BinaryReader {
   private activePage: Page | AuthenticationPage | null = null;
   private browser: Browser | null = null;
   private launcher: ChildProcess | null = null;
+  private verifiedId?: string;
   private closing: Promise<void> | null = null;
   fileRequest: RequestClient | null = null;
   xsrfToken: string | null = null;
@@ -91,6 +91,7 @@ export class BlackboardSession implements JsonReader, BinaryReader {
 
   async open({ requireAuthentication = true } = {}) {
     return this.redact(async () => {
+      const { chromium } = await import('playwright-core');
       throwIfAborted(this.signal);
       const config = launchConfig(this.config);
       prepareLocalState(config);
@@ -121,6 +122,7 @@ export class BlackboardSession implements JsonReader, BinaryReader {
 
   async openInteractive() {
     return this.redact(async () => {
+      const { chromium } = await import('playwright-core');
       throwIfAborted(this.signal);
       const config = launchConfig(this.config);
       prepareLocalState(config);
@@ -181,10 +183,11 @@ export class BlackboardSession implements JsonReader, BinaryReader {
       }
       if (!this.xsrfToken) throw new AuthenticationRequiredError();
       const user = await this.getJson('/learn/api/v1/users/me?expand=systemRoles,insRoles', { allowAuthError: true });
-      if (!hasId(user) || (user.userName != null && typeof user.userName !== 'string')
+      if (!hasId(user) || reportedFailure(user) || (user.userName != null && typeof user.userName !== 'string')
           || (user.name != null && (!isRecord(user.name) || (user.name.given != null && typeof user.name.given !== 'string')))) {
         throw new AuthenticationRequiredError();
       }
+      this.verifiedId = user.id;
       return user;
     });
   }
@@ -250,7 +253,11 @@ export class BlackboardSession implements JsonReader, BinaryReader {
     let url = this.requestUrl(route);
     for (let redirects = 0; redirects <= 5; redirects++) {
       const external = new URL(url).origin !== new URL(this.config.baseUrl).origin;
-      if (external && !this.fileRequest) this.fileRequest = await apiRequest.newContext();
+      if (external && !this.fileRequest) {
+        const { request } = await import('playwright-core');
+        throwIfAborted(this.signal);
+        this.fileRequest = await request.newContext();
+      }
       const client: RequestClient | null | undefined = external ? this.fileRequest : this.activeContext?.request;
       if (!client) throw new Error('Chrome session is not open.');
       let response;
@@ -302,8 +309,16 @@ export class BlackboardSession implements JsonReader, BinaryReader {
         throw new AuthenticationRequiredError();
       }
       if (!response.ok?.()) throw new HttpError(response.status(), new URL(url).pathname);
+      if (response.status() === 206 || Object.keys(response.headers()).some(key => key.toLowerCase() === 'content-range')) {
+        throw new Error('Partial Blackboard JSON response. Retry the request.');
+      }
       if (!response.json) throw new Error('Missing JSON response.');
-      try { return await response.json(); } catch { throw new Error(`Invalid JSON from ${new URL(url).pathname}.`); }
+      let data: unknown;
+      try { data = await response.json(); } catch { throw new Error(`Invalid JSON from ${new URL(url).pathname}.`); }
+      if (this.verifiedId && new URL(url).pathname === '/learn/api/v1/users/me' && hasId(data) && data.id !== this.verifiedId) {
+        throw new AuthenticationRequiredError('Blackboard account changed. Sign in again.');
+      }
+      return data;
     } finally { await response.dispose(); }
   }
 
@@ -316,16 +331,23 @@ export class BlackboardSession implements JsonReader, BinaryReader {
     }, { fileRedirects: true });
     try {
       if (response.status() === 401) throw new AuthenticationRequiredError();
-      const validators = { etag: response.headers().etag || null, lastModified: response.headers()['last-modified'] || null };
+      const headers = response.headers();
+      const validators = { etag: headers.etag || null, lastModified: headers['last-modified'] || null };
       if (response.status() === 304) { this.stats.notModified++; return { notModified: true, ...validators }; }
-      if (!response.ok?.()) throw new HttpError(response.status(), new URL(url).pathname);
+      if (response.status() !== 200 || !response.ok?.()) throw new HttpError(response.status(), new URL(url).pathname);
+      if (headers['content-range'] !== undefined) throw new Error('Unexpected byte range in Blackboard file response.');
       if (!response.body || !response.url) throw new Error('Missing file response.');
       const body = Buffer.from(await response.body());
+      const length = headers['content-length'];
+      const encoding = headers['content-encoding']?.trim().toLowerCase();
+      if (length !== undefined && (!encoding || encoding === 'identity') && (!/^\d+$/.test(length) || Number(length) !== body.length)) {
+        throw new Error('Unexpected Blackboard file length.');
+      }
       this.stats.fileBytes += body.length;
       return {
         body, ...validators,
-        contentType: response.headers()['content-type'] || '',
-        disposition: response.headers()['content-disposition'] || '',
+        contentType: headers['content-type'] || '',
+        disposition: headers['content-disposition'] || '',
         finalUrl: response.url()
       };
     } finally { await response.dispose(); }

@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -31,7 +32,12 @@ test('nullable membership metadata does not block selection of another course', 
   assert.deepEqual(selectCourses(courses, 'one'), [one]);
   assert.deepEqual(selectCourses(courses, 'other'), [{ id: 'other', effectiveAvailability: { extra: true }, extra: null }]);
   assert.equal(other.termId, null);
-  assert.throws(() => courseFromMembership({ course: { id: 'invalid', termId: {} } }), /Unexpected Blackboard course/);
+  for (const membership of [
+    { course: one, courseId: 'other' }, { courseMembership: { course: one, courseId: 'other' } },
+    { course: { id: 'invalid', termId: {} } }, { course: { id: 'valid', courseId: 'a\0b' } },
+    { course: { id: 'valid', externalId: '\udfff' } }, { course: { id: 'a', course: { id: 'b' } } },
+    { course: { id: 'a' }, courseMembership: { course: { id: 'b' } } }
+  ]) assert.throws(() => courseFromMembership(membership), /Unexpected Blackboard course/);
 });
 
 async function contentFixture(t: TestContext, items: ContentItem[]) {
@@ -53,17 +59,41 @@ async function contentFixture(t: TestContext, items: ContentItem[]) {
     },
     getBinary: async (route: string) => { attempts.push(route); throw new Error('Synthetic download failure'); }
   };
-  return { attempts, options: { session, database, config: { baseUrl, downloadDir: dir }, courseQuery: ['course'], deep: true } };
+  return { attempts, options: { session, database, config: { baseUrl, downloadDir: path.join(dir, 'downloads') }, courseQuery: ['course'], deep: true } };
 }
 
 test('unexpanded memberships cannot break a scoped sync or supply a course ID', async t => {
   const { options } = await contentFixture(t, []);
   const read = options.session.getJson;
   const session = { getJson: async (route: string) => route.includes('/memberships?')
-    ? { results: [{ id: 'membership', course: null }, { id: 'nested', courseMembership: null }, { course: { id: 'course' } }] }
+    ? { results: [{ id: 'membership', course: null }, { id: 'nested', courseMembership: null },
+      { id: 'bare', userId: 'user', courseId: 'different' }, { id: 'flat' }, { course: { id: 'course' } }] }
     : read(route) };
   assert.deepEqual((await syncArchive({ ...options, session })).courseIds, ['course']);
-  await assert.rejects(syncArchive({ ...options, session, courseQuery: ['membership'] }), /No course matched/);
+  for (const id of ['membership', 'nested', 'bare', 'flat']) {
+    await assert.rejects(syncArchive({ ...options, session, courseQuery: [id] }), /No course matched/);
+  }
+  assert.deepEqual((await syncArchive({ ...options, session, courseQuery: null })).courseIds, ['course']);
+});
+
+test('invalid course IDs cannot reach detail, replace an archived course or enter a resume selection', async t => {
+  const { options } = await contentFixture(t, []);
+  const { database } = options;
+  database.upsertCourse({ id: '\uFFFD', courseId: 'ORIGINAL' });
+  const run = database.startRun();
+  for (const id of ['\ud800', '\udfff', 'a\0b', ' ', '.', '..']) {
+    const session = { getJson: async (route: string) => route.includes('/memberships?')
+      ? { results: [{ courseMembership: { course: { id, courseId: 'WRONG' } } }] } : options.session.getJson(route) };
+    await assert.rejects(syncArchive({ ...options, session, courseQuery: null }), /Unexpected Blackboard course/);
+    assert.throws(() => selectCourses([{ id }]), /Invalid course ID/);
+    assert.throws(() => database.setScope(run, [{ id }]), /Invalid course ID/);
+    assert.throws(() => database.upsertCourse({ id, courseId: 'WRONG' }), /Invalid course ID/);
+    database.db.prepare('UPDATE sync_runs SET scope_json=? WHERE id=?').run(JSON.stringify([id]), run);
+    assert.throws(() => database.resumeSelection(run), /Invalid saved course selection/);
+  }
+  assert.equal(database.db.prepare('SELECT course_code FROM courses WHERE id=?').get('\uFFFD')?.course_code, 'ORIGINAL');
+  assert.equal(database.db.prepare('SELECT COUNT(*) AS n FROM courses').get()?.n, 1);
+  for (const id of ['\uFFFD', '𐀀', 'é', 'e\u0301']) assert.equal(courseFromMembership({ course: { id } })?.id, id);
 });
 
 test('saved selections never fall back to partial course matches or the whole account', async t => {
@@ -73,6 +103,49 @@ test('saved selections never fall back to partial course matches or the whole ac
   }
   assert.equal(options.database.db.prepare('SELECT COUNT(*) AS n FROM courses').get()?.n, 0);
   assert.deepEqual((await syncArchive({ ...options, selectedIds: ['course'] })).courseIds, ['course']);
+});
+
+test('declared profile codes must be unique and cannot substitute for undeclared IDs', () => {
+  const courses = [{ id: 'one', courseId: 'CS1000_27' }, { id: 'two', courseId: 'cs1000_27' }];
+  const profile = ['CS1000_27'];
+  assert.throws(() => selectCourses(courses, { profile, codes: profile }), /unique full code/);
+  assert.throws(() => selectCourses([courses[0]], { profile, codes: [] }), /profileCodes/);
+  assert.throws(() => selectCourses([{ id: 'ONE' }], { profile: ['one'], codes: [] }), /exact ID/);
+  assert.throws(() => selectCourses([courses[0], courses[0]], { profile: ['one'], codes: [] }), /exact ID/);
+  const collision = [courses[0], { id: 'other', externalId: 'ONE' }];
+  assert.throws(() => selectCourses(collision, { profile: ['one'] }), /profileCodes/);
+  assert.deepEqual(selectCourses(collision, { profile: ['one'], codes: [] }), [courses[0]]);
+});
+
+test('legacy IDs use displayed codes for ambiguity checks and explicit CLI selectors retain aliases', () => {
+  const original = { id: 'legacy-id', courseId: 'CS1000_27' };
+  const other = { id: 'other', courseId: 'CS2000_27', externalId: 'LEGACY-ID' };
+  const profile = ['legacy-id'];
+  assert.deepEqual(selectCourses([original, other], { profile }), [original]);
+  assert.throws(() => selectCourses([other], { profile }), /saved course selection/);
+  assert.deepEqual(selectCourses([other], 'legacy-id'), [other]);
+  assert.deepEqual(selectCourses([original, other], 'cs1000_27'), [original]);
+  assert.deepEqual(selectCourses([original, other], { profile: ['legacy-id', 'cs2000_27'], codes: ['cs2000_27'] }), [original, other]);
+});
+
+test('direct resume cannot expand the remaining IDs or restart a finished run', async t => {
+  const { options: { session, config, database } } = await contentFixture(t, []);
+  bindArchive(database.db, 'user', config.downloadDir);
+  const resumeFrom = database.startRun();
+  database.setScope(resumeFrom, [{ id: 'done' }, { id: 'course' }]);
+  database.courseResult(resumeFrom, 'done', 'completed');
+  database.finishRun(resumeFrom, 'partial', 1);
+  const read = session.getJson;
+  session.getJson = async route => route.includes('/memberships?')
+    ? { results: ['done', 'course', 'extra'].map(id => ({ course: { id } })) } : read(route);
+  const args = { database, config, session, resumeFrom };
+  for (const selectedIds of [['done'], ['course', 'extra'], []]) {
+    await assert.rejects(syncArchive({ ...args, selectedIds }), /saved course selection/i);
+  }
+  const resumed = await syncArchive(args);
+  assert.deepEqual(resumed.courseIds, ['course']);
+  await assert.rejects(syncArchive({ ...args, resumeFrom: resumed.runId }), /saved course selection/i);
+  assert.equal(database.db.prepare('SELECT COUNT(*) AS n FROM sync_runs').get()?.n, 2);
 });
 
 test('malformed attachment metadata keeps the previous candidate current until a complete refresh', async t => {
@@ -92,6 +165,44 @@ test('malformed attachment metadata keeps the previous candidate current until a
   document.body.rawText = anchor('https://example.invalid/bbcswebdav/one', 'invalid');
   assert.equal((await syncArchive(options)).status, 'completed');
   assert.equal(database.fileState('course', id).presence, 'historical');
+});
+
+test('file state reuses its query but reads fresh candidate and parent data per course', async t => {
+  const { options: { database } } = await contentFixture(t, []);
+  const write = database.db.prepare("INSERT INTO record_state(dataset,course_id,record_id,fingerprint,presence) VALUES (?,?,?,'x',?)");
+  const prepare = t.mock.method(database.db, 'prepare');
+  const id = 'doc:attachment:one';
+  assert.equal(database.fileState('course', id).presence, 'unknown');
+  write.run('content', 'course', 'doc', 'current');
+  assert.equal(database.fileState('course', id).presence, 'current');
+  write.run('file_candidates', 'course', id, 'historical');
+  assert.equal(database.fileState('course', id).presence, 'historical');
+  assert.equal(database.fileState('other', id).presence, 'unknown');
+  assert.equal(prepare.mock.callCount(), 1);
+  const lookup = prepare.mock.calls[0].result;
+  assert.ok(lookup && 'stat' in lookup);
+  const statement = lookup as { stat(counter: 'sort' | 'fullscanStep'): number };
+  assert.equal(statement.stat('sort'), 0);
+  assert.equal(statement.stat('fullscanStep'), 0);
+});
+
+test('file state uses the whole candidate row before the first attachment parent and observes commits', async t => {
+  const { options: { database } } = await contentFixture(t, []);
+  const reader = new ArchiveDatabase(database.path, { readOnly: true });
+  const id = 'doc:attachment:one:attachment:two';
+  const write = database.db.prepare("INSERT INTO record_state(dataset,course_id,record_id,fingerprint,presence,last_seen_at) VALUES(?,'course',?,'x',?,?)");
+  const read = () => ({ ...reader.fileState('course', id) });
+  try {
+    write.run('content', 'doc', 'current', 'parent');
+    write.run('content', 'doc:attachment:one', 'historical', 'other');
+    assert.deepEqual(read(), { presence: 'current', last_seen_at: 'parent' });
+    write.run('file_candidates', id, 'historical', null);
+    assert.deepEqual(read(), { presence: 'historical', last_seen_at: null });
+    database.db.exec("UPDATE record_state SET last_seen_at=X'FF' WHERE dataset='file_candidates'");
+    assert.throws(read, /invalid archive row/);
+    database.db.exec("DELETE FROM record_state WHERE dataset='file_candidates'");
+    assert.deepEqual(read(), { presence: 'current', last_seen_at: 'parent' });
+  } finally { reader.close(); }
 });
 
 test('malformed file metadata cannot exceed the attempt limit or consume excluded video slots', async t => {
@@ -184,7 +295,7 @@ test('failed embedded downloads consume the budget and produce a partial run', a
     }
   };
   const messages: string[] = [];
-  const result = await syncArchive({ session, database, config: { baseUrl, downloadDir: dir }, downloadFiles: true, limitFiles: 1, onProgress: message => messages.push(message) });
+  const result = await syncArchive({ session, database, config: { baseUrl, downloadDir: path.join(dir, 'downloads') }, downloadFiles: true, limitFiles: 1, onProgress: message => messages.push(message) });
   assert.match(messages[0], /Course 1\/1/);
   assert.ok(messages.some(message => message.startsWith('File 1')));
   assert.match(messages.at(-1) ?? '', /partial.*1 deferred/);
@@ -219,7 +330,7 @@ test('a mismatched detail retains the previous file and keeps the scoped refresh
     },
     getBinary: async () => ({ body: Buffer.from('slides'), contentType: 'application/pdf' })
   };
-  const options = { session, database, config: { baseUrl, downloadDir: dir }, selectedIds: [course.id], deep: true,
+  const options = { session, database, config: { baseUrl, downloadDir: path.join(dir, 'downloads') }, selectedIds: [course.id], deep: true,
     downloadFiles: true, onProgress: (message: string) => messages.push(message) };
   assert.equal((await syncArchive(options)).status, 'completed');
   mismatched = true;

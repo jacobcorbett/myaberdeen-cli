@@ -1,5 +1,7 @@
+import { currentUser } from './api.ts';
+import { checkOutput, ownDestination, requireDestination, requireOwner } from './ownership.ts';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Config, Progress } from './types.ts';
+import type { Config, JsonReader, Progress } from './types.ts';
 import type { Recording } from './panopto-data.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +10,7 @@ import { PANOPTO_ORIGIN, recordingId } from './panopto-data.ts';
 import { throwIfAborted } from './io.ts';
 
 interface MediaClient {
+  blackboard?: JsonReader;
   context: { cookies(url: string): Promise<{ name: string; value: string }[]> };
   recording(id: string): Promise<{
     record: Pick<Recording, 'title'> & { downloadable: boolean };
@@ -17,6 +20,7 @@ interface MediaClient {
 
 interface DownloadOptions {
   client: MediaClient;
+  session?: JsonReader;
   database: { db: DatabaseSync };
   config: Pick<Config, 'downloadDir'>;
   courseId: string;
@@ -38,14 +42,18 @@ export function allowedMediaUrl(value: string) {
     || !(url.origin === PANOPTO_ORIGIN || url.hostname === 'download.cdn.cloud.panopto.eu' || /^[a-z0-9-]+\.cloudfront\.net$/i.test(url.hostname))) throw new Error('Panopto returned an unsupported media host. No credentials were forwarded.');
   return url;
 }
-export async function downloadRecording({ client, database, config, courseId, id, signal, dryRun = false, maxBytes = 2 * 1024 ** 3, fetchImpl = fetch, onProgress = () => {} }: DownloadOptions): Promise<DownloadResult> {
+export async function downloadRecording({ client, session = client.blackboard, database, config, courseId, id, signal, dryRun = false, maxBytes = 2 * 1024 ** 3, fetchImpl = fetch, onProgress = () => {} }: DownloadOptions): Promise<DownloadResult> {
   id = recordingId(id);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('--max-bytes must be a positive integer.');
+  if (!session || (client.blackboard && session !== client.blackboard)) throw new Error('Use the authenticated Blackboard session for this Panopto client.');
+  const verify = async () => requireOwner(database.db, (await currentUser(session)).id);
+  await verify();
   const { record, downloadUrl } = await client.recording(id);
   if (!record.downloadable || !downloadUrl) throw new Error('Panopto does not permit a download for this recording.');
   let url = allowedMediaUrl(downloadUrl);
   if (dryRun) return { dryRun: true, id, title: record.title, downloadable: true, maxBytes };
-  const directory = path.join(config.downloadDir, '_panopto-media', id);
+  ownDestination(database.db, config.downloadDir, (await currentUser(session)).id);
+  const directory = checkOutput(config.downloadDir, path.join(config.downloadDir, '_panopto-media', id));
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporary = path.join(directory, `.${crypto.randomUUID()}.part`);
   let handle: fs.promises.FileHandle | null = null;
@@ -69,6 +77,7 @@ export async function downloadRecording({ client, database, config, courseId, id
       break;
     }
     if (!response || response.status !== 200) throw new Error(`Panopto download unavailable${response ? ` (HTTP ${response.status})` : ''}.`);
+    if (response.headers.has('content-range')) throw new Error('Partial Panopto media response. Download not saved.');
     const type = response.headers.get('content-type') || '';
     if (!/^(video\/(mp4|x-m4v)|application\/octet-stream)(;|$)/i.test(type)) throw new Error('Panopto did not return a downloadable video file.');
     const length = Number(response.headers.get('content-length'));
@@ -93,7 +102,9 @@ export async function downloadRecording({ client, database, config, courseId, id
     }
     if (!bytes || Number.isFinite(length) && length > 0 && bytes !== length) throw new Error('Panopto media download was incomplete.');
     await handle.sync(); await handle.close(); handle = null;
-    const sha256 = hash.digest('hex'), target = path.join(directory, `${sha256}.mp4`);
+    await verify();
+    requireDestination(database.db, config.downloadDir);
+    const sha256 = hash.digest('hex'), target = checkOutput(config.downloadDir, path.join(directory, `${sha256}.mp4`));
     if (fs.existsSync(target)) {
       const existingHash = crypto.createHash('sha256');
       for await (const chunk of fs.createReadStream(target)) {
@@ -101,8 +112,8 @@ export async function downloadRecording({ client, database, config, courseId, id
         existingHash.update(chunk);
       }
       if (existingHash.digest('hex') === sha256) fs.unlinkSync(temporary);
-      else { fs.renameSync(target, `${target}.corrupt-${crypto.randomUUID()}`); fs.renameSync(temporary, target); }
-    } else fs.renameSync(temporary, target);
+      else throw new Error('Recording destination contains different bytes. Preserve it and choose a new downloadDir.');
+    } else fs.linkSync(temporary, target);
     database.db.prepare('INSERT OR REPLACE INTO recording_assets VALUES(?,?,?,?,?,?,?)').run(courseId, id, 'video', sha256, target, bytes, new Date().toISOString());
     onProgress(`Recording saved · ${bytes} bytes`);
     return { id, kind: 'video', path: target, sha256, bytes };

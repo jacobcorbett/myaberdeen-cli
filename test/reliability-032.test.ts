@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -5,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ArchiveDatabase } from '../src/database.ts';
-import { academicYear } from '../src/course-paths.ts';
+import { academicYear, courseDirectories } from '../src/course-paths.ts';
 import { brief, relocationPlan, applyRelocation, verifyFiles, localDoctor } from '../src/health.ts';
 import { syncPanopto, type RecordingClient } from '../src/panopto-sync.ts';
 import { getRecordings, viewerUrl } from '../src/panopto-data.ts';
@@ -16,9 +17,12 @@ import { syncArchive } from '../src/sync.ts';
 import { hash, acquireLock, isRecord } from '../src/io.ts';
 import type { BinaryReader, CourseRow, JsonReader, Section } from '../src/types.ts';
 
+const owner = { getJson: async () => ({ id: 'user' }) };
+
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'myab-032-'));
   const db = new ArchiveDatabase(path.join(root, 'archive.sqlite'));
+  bindArchive(db.db, 'user', path.join(root, 'downloads'));
   db.upsertCourse({ id: 'c', courseId: 'CS1000_27', name: 'Synthetic course', isAvailable: true }, '2026-27');
   t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, db };
@@ -74,34 +78,34 @@ test('brief returns newest twenty per-course changes even outside the global las
 });
 
 test('denied Panopto folder falls back to course search and preserves partial coverage', async t => {
-  const { db } = fixture(t); let searches = 0;
+  const { db, root } = fixture(t); let searches = 0;
   const client: RecordingClient = {
     folderSessions: async () => { throw Object.assign(new Error('Synthetic denial'), { status: 403 }); },
     searchSessions: async () => { searches++; return [{ Id: r1, FolderName: 'CS1000 2026-27' }]; },
     recording
   };
-  const result = await syncPanopto({ database: db, config: { panoptoFolders: { c: [folder] } }, courses, client });
+  const result = await syncPanopto({ database: db, session: owner, config: { downloadDir: path.join(root, 'downloads'), panoptoFolders: { c: [folder] } }, courses, client });
   assert.equal(searches, 1); assert.equal(result.recordings, 1); assert.equal(result.status, 'partial');
   assert.equal(result.discovery[0].folderInventoryComplete, false);
 });
 
 test('explicit folder scans retain previously discovered recordings as current', async t => {
-  const { db } = fixture(t);
+  const { db, root } = fixture(t);
   const client: RecordingClient = {
     searchSessions: async () => [{ Id: r1, FolderName: 'CS1000 2026-27' }],
     folderSessions: async () => [{ Id: r2 }],
     recording
   };
-  await syncPanopto({ database: db, config: {}, courses, client });
-  const result = await syncPanopto({ database: db, config: {}, courses, client, folder });
+  await syncPanopto({ database: db, session: owner, config: { downloadDir: path.join(root, 'downloads') }, courses, client });
+  const result = await syncPanopto({ database: db, session: owner, config: { downloadDir: path.join(root, 'downloads') }, courses, client, folder });
   assert.equal(result.discovery[0].folderInventoryComplete, false);
   assert.equal(getRecordings(db, ['c']).find(r => r.id === r1)?.presence, 'current');
 });
 
 test('complete configured folder traversal still retires genuinely absent recordings', async t => {
-  const { db } = fixture(t); let ids = [r1, r2];
+  const { db, root } = fixture(t); let ids = [r1, r2];
   const client: RecordingClient = { folderSessions: async () => ids.map(Id => ({ Id })), recording };
-  const args = { database: db, config: { panoptoFolders: { c: [folder] } }, courses, client };
+  const args = { database: db, session: owner, config: { downloadDir: path.join(root, 'downloads'), panoptoFolders: { c: [folder] } }, courses, client };
   await syncPanopto(args); ids = [r2]; await syncPanopto(args);
   assert.equal(getRecordings(db, ['c']).find(r => r.id === r1)?.presence, 'historical');
 });
@@ -139,7 +143,7 @@ test('academic years accept long end years, slash separators and en dashes', () 
 test('HTML entities decode once and generated notes render imported content as text', t => {
   const { root, db } = fixture(t); db.startRun(); const vaultRoot = path.join(root, 'vault'); fs.mkdirSync(path.join(vaultRoot, 'Uni'), { recursive: true });
   db.upsertAnnouncement('c', { id: 'a', title: '<img src="https://example.invalid/title">', body: { rawText: '<p>Read &amp; learn</p>&lt;img src="https://example.invalid/track"&gt; ![](https://example.invalid/image) &amp;lt;literal&amp;gt;' } });
-  mergeVault(db, { vaultRoot, downloadDir: root, databasePath: db.path }, { courseIds: ['c'], deduplicate: false });
+  mergeVault(db, { vaultRoot, downloadDir: path.join(root, 'downloads'), databasePath: db.path }, { courseIds: ['c'], deduplicate: false });
   const text = fs.readFileSync(path.join(vaultRoot, 'Uni/2026-27/Courses/CS1000 - Synthetic course/MyAberdeen/Announcements.md'), 'utf8');
   assert.doesNotMatch(text, /<img/); assert.match(text, /&lt;img/); assert.match(text, /Read &amp; learn/);
   assert.ok(text.includes('\\!\\[\\]\\(https://example.invalid/image\\)'));
@@ -213,7 +217,13 @@ test('repeated limited refreshes rotate courses and advance past failed files', 
       return { results: [] };
     }
   };
-  for (let i = 0; i < 6; i++) { const before = calls.length; await syncArchive({ session, database: db, config: { baseUrl: 'https://example.invalid', downloadDir: path.join(root, 'downloads') }, courseQuery: ['a', 'b'], downloadFiles: true, limitFiles: 1 }); assert.equal(calls.length - before, 1); }
+  const run = () => syncArchive({ session, database: db, config: { baseUrl: 'https://example.invalid', downloadDir: path.join(root, 'downloads') },
+    courseQuery: ['a', 'b'], downloadFiles: true, limitFiles: 1 });
+  await assert.rejects(run(), /Conflicting course export/);
+  assert.equal(calls.length, 0);
+  assert.equal(db.db.prepare('SELECT count(*) n FROM courses').get()?.n, 1);
+  members[0].courseId = 'CS3000_27';
+  for (let i = 0; i < 6; i++) { await run(); assert.equal(calls.length, i + 1); }
   assert.equal(new Set(calls).size, 6); assert.deepEqual(calls.slice(0, 2), ['a0', 'b0']);
 });
 
@@ -227,7 +237,7 @@ test('temporary course fetch failures remain stale while real denials are inacce
     throw Object.assign(new Error('Synthetic course failure'), { status });
   } });
   for (const status of [503, 403]) {
-    const result = await syncArchive({ session: session(status), database: db, config: { downloadDir: root }, courseQuery: ['c'] });
+    const result = await syncArchive({ session: session(status), database: db, config: { downloadDir: path.join(root, 'downloads') }, courseQuery: ['c'] });
     const course = brief(db, { databasePath: db.path }, ['c']).courses[0];
     assert.equal(result.status, 'partial');
     assert.equal(course.stale, status === 503);
@@ -235,11 +245,15 @@ test('temporary course fetch failures remain stale while real denials are inacce
   }
 });
 
-test('corrected year labels reuse existing owned vault directories including CRLF markers', t => {
+test('corrected year labels reuse owned directories and detect legacy CRLF markers without overwriting them', t => {
   const { root, db } = fixture(t); const vaultRoot = path.join(root, 'vault'); const old = path.join(vaultRoot, 'Uni', 'Unsorted', 'Courses', 'CS1000 - Existing');
   fs.mkdirSync(path.join(old, 'MyAberdeen'), { recursive: true }); fs.writeFileSync(path.join(old, 'MyAberdeen', 'Index.md'), '# Existing\r\n- Blackboard course ID: `c`\r\n');
   db.db.prepare('UPDATE courses SET term_name=? WHERE id=?').run('2026–27', 'c');
-  const config = { vaultRoot, downloadDir: root, databasePath: db.path };
+  const config = { vaultRoot, downloadDir: path.join(root, 'downloads'), databasePath: db.path };
+  assert.ok(courseDirectories(path.join(vaultRoot, 'Uni')).owners.get('c')?.has(old));
+  assert.throws(() => mergeVault(db, config, { courseIds: ['c'], dryRun: true }), /unverified/);
+  fs.renameSync(path.join(old, 'MyAberdeen', 'Index.md'), path.join(old, 'Legacy.md'));
+  mergeVault(db, { ...config, courseDirectories: { c: 'Unsorted/Courses/CS1000 - Existing' } });
   assert.equal(mergeVault(db, config, { courseIds: ['c'], dryRun: true }).courses[0].directory, old);
   const duplicate = path.join(vaultRoot, 'Uni', '2026-20', 'Courses', 'CS1000 - Duplicate');
   fs.mkdirSync(path.join(duplicate, 'MyAberdeen'), { recursive: true }); fs.writeFileSync(path.join(duplicate, 'MyAberdeen', 'Index.md'), '- Blackboard course ID: `c`\n');
@@ -257,12 +271,12 @@ test('relative JSON paths resolve beside config while environment paths retain s
   assert.equal(getConfig({ MYAB_CONFIG: configPath, MYAB_DOWNLOAD_DIR: 'override' }).downloadDir, path.resolve('override'));
 });
 
-test('owned course matching preserves existing symlinked Courses directories', { skip: process.platform === 'win32' }, t => {
+test('owned course matching ignores symlinked Courses outside the vault', t => {
   const { root, db } = fixture(t); const vaultRoot = path.join(root, 'vault'); const target = path.join(root, 'linked-courses');
   const courseDir = path.join(target, 'CS1000 - Existing'); fs.mkdirSync(path.join(courseDir, 'MyAberdeen'), { recursive: true });
   fs.writeFileSync(path.join(courseDir, 'MyAberdeen', 'Index.md'), '- Blackboard course ID: `c`\n');
   fs.mkdirSync(path.join(vaultRoot, 'Uni', 'Unsorted'), { recursive: true });
-  fs.symlinkSync(target, path.join(vaultRoot, 'Uni', 'Unsorted', 'Courses'), 'dir');
-  const result = mergeVault(db, { vaultRoot, downloadDir: root, databasePath: db.path }, { courseIds: ['c'], dryRun: true });
-  assert.equal(result.courses[0].directory, path.join(vaultRoot, 'Uni', 'Unsorted', 'Courses', 'CS1000 - Existing'));
+  fs.symlinkSync(target, path.join(vaultRoot, 'Uni', 'Unsorted', 'Courses'), 'junction');
+  const result = mergeVault(db, { vaultRoot, downloadDir: path.join(root, 'downloads'), databasePath: db.path }, { courseIds: ['c'], dryRun: true });
+  assert.equal(result.courses[0].directory, path.join(vaultRoot, 'Uni', '2026-27', 'Courses', 'CS1000 - Synthetic course'));
 });

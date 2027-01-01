@@ -1,3 +1,4 @@
+import { bindArchive } from '../src/ownership.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { chromium, request } from 'playwright-core';
@@ -9,6 +10,8 @@ assert.ok(databasePath && !existsSync(databasePath), 'Smoke fixture requires a f
 const db = new ArchiveDatabase(databasePath);
 try {
   assert.equal(db.db.prepare('PRAGMA quick_check').get()?.quick_check, 'ok');
+  assert.ok(process.env.MYAB_DOWNLOAD_DIR);
+  bindArchive(db.db, 'student', process.env.MYAB_DOWNLOAD_DIR);
   db.upsertCourse({ id: 'synthetic', courseId: 'CS1000_27', name: 'Synthetic course', isAvailable: true }, null);
   db.startRun();
   db.upsertContent('synthetic', null, { id: 'page', title: 'Synthetic page', body: 'Synthetic baseline wording' });
@@ -16,7 +19,7 @@ try {
   storeRecording(db, 'synthetic', {
     id, url: viewerUrl(id), title: 'Synthetic recording', duration: 3,
     transcripts: { '1': { captions: [{ start: 0, duration: 3, text: 'Synthetic transcript' }] } }
-  });
+  }, 'student');
 } finally {
   db.close();
 }

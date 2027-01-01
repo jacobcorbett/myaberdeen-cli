@@ -8,13 +8,13 @@
   {
     "id": "login-and-setup",
     "code": ["src/browser.ts", "src/config.ts", "src/setup.ts"],
-    "tests": ["test/authentication.test.ts", "test/setup.test.ts", "test/reliability-032.test.ts"],
+    "tests": ["test/authentication.test.ts", "test/setup.test.ts", "test/reliability-032.test.ts", "test/terminal.test.ts"],
     "docs": ["docs/authentication.md", "docs/installation.md"]
   },
   {
     "id": "archive-refresh",
-    "code": ["src/api.ts", "src/sync.ts", "src/database.ts", "src/archive-state.ts", "src/health.ts", "src/types.ts"],
-    "tests": ["test/core.test.ts", "test/audit-fixes.test.ts", "test/reliability-032.test.ts", "test/regressions.test.ts", "test/terminal.test.ts"],
+    "code": ["src/api.ts", "src/ownership.ts", "src/sync.ts", "src/database.ts", "src/archive-state.ts", "src/health.ts", "src/types.ts"],
+    "tests": ["test/ownership.test.ts", "test/core.test.ts", "test/audit-fixes.test.ts", "test/reliability-032.test.ts", "test/regressions.test.ts", "test/terminal.test.ts"],
     "docs": ["docs/usage.md"]
   },
   {
@@ -31,8 +31,8 @@
   },
   {
     "id": "downloads",
-    "code": ["src/downloads.ts", "src/course-paths.ts", "src/io.ts"],
-    "tests": ["test/regressions.test.ts", "test/reliability-032.test.ts", "test/output-fixes.test.ts"],
+    "code": ["src/downloads.ts", "src/course-paths.ts", "src/io.ts", "src/browser.ts"],
+    "tests": ["test/ownership.test.ts", "test/regressions.test.ts", "test/reliability-032.test.ts", "test/output-fixes.test.ts", "test/partial-download.test.ts"],
     "docs": ["docs/usage.md"]
   },
   {
@@ -43,8 +43,8 @@
   },
   {
     "id": "vault-export",
-    "code": ["src/export.ts", "src/merge.ts"],
-    "tests": ["test/export.test.ts", "test/merge.test.ts", "test/output-fixes.test.ts"],
+    "code": ["src/export.ts", "src/ownership.ts", "src/merge.ts", "src/course-paths.ts", "src/cli.ts", "src/help.ts"],
+    "tests": ["test/ownership.test.ts", "test/export.test.ts", "test/merge.test.ts", "test/audit-fixes.test.ts", "test/reliability-032.test.ts", "test/output-fixes.test.ts"],
     "docs": ["docs/obsidian.md"]
   },
   {

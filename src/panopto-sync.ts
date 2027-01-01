@@ -1,4 +1,6 @@
-import type { Config, CourseRow, Progress, RunOutcome } from './types.ts';
+import { currentUser } from './api.ts';
+import { ownDestination, requireBinding, requireOwner } from './ownership.ts';
+import type { Config, CourseRow, JsonReader, Progress, RunOutcome } from './types.ts';
 import type { ArchiveDatabase } from './database.ts';
 import type { PanoptoSession } from './panopto-browser.ts';
 import type { Recording } from './panopto-data.ts';
@@ -19,14 +21,15 @@ export interface RecordingClient {
 }
 
 type SyncOptions = {
-  database: Pick<ArchiveDatabase, 'db' | 'observe' | 'startRun' | 'setScope' | 'recordSyncError' | 'finishSection' | 'courseResult' | 'finishRun'>;
-  config: PanoptoConfig;
+  database: Pick<ArchiveDatabase, 'db' | 'recoverInterruptedRuns' | 'observe' | 'startRun' | 'setScope' | 'recordSyncError' | 'finishSection' | 'courseResult' | 'finishRun'>;
+  config: PanoptoConfig & Pick<Config, 'downloadDir'>;
   courses: readonly PanoptoCourse[];
   limitRecordings?: number;
   folder?: string;
+  recoverInterrupted?: boolean;
   signal?: AbortSignal;
   onProgress?: Progress;
-} & ({ session: PanoptoSession; client?: never } | { client: RecordingClient; session?: Partial<PanoptoSession> });
+} & ({ session: PanoptoSession & JsonReader; client?: never } | { client: RecordingClient; session: JsonReader });
 
 export interface PanoptoResult {
   runId: number;
@@ -82,16 +85,35 @@ export function courseRecordingSources(database: Pick<ArchiveDatabase, 'db'>, co
   return { recordings: [...new Set(found.recordings)], launches, folders: [...new Set([...found.folders, ...configured.map(recordingId)])] };
 }
 export async function syncPanopto(options: SyncOptions) {
-  const { database, config, courses, limitRecordings, folder, signal, onProgress = () => {} } = options;
+  const { database, config, courses, folder, signal } = options;
+  if (folder !== undefined) recordingId(folder);
   if (folder && courses.length !== 1) throw new Error('--folder requires exactly one selected course.');
+  const account = (await currentUser(options.session)).id;
+  requireOwner(database.db, account);
+  const ownClient = options.client ? undefined : new PanoptoClient(options.session, { signal });
+  try {
+    await ownClient?.open();
+    const client = options.client ?? ownClient;
+    if (!client) throw new Error('Missing recording client.');
+    if (ownClient && (await currentUser(options.session)).id !== account) throw new AuthenticationRequiredError('Blackboard account changed. Sign in again.');
+    throwIfAborted(signal);
+    ownDestination(database.db, config.downloadDir, account);
+    if (options.recoverInterrupted !== false) database.recoverInterruptedRuns();
+    return await collect(options, client, account);
+  } finally { await ownClient?.close(); }
+}
+
+async function collect(options: SyncOptions, client: RecordingClient, account: string) {
+  const verify = async () => {
+    if ((await currentUser(options.session)).id !== account) throw new AuthenticationRequiredError('Blackboard account changed. Sign in again.');
+    requireBinding(options.database.db, account);
+  };
+  const { database, config, courses, limitRecordings, folder, signal, onProgress = () => {} } = options;
   const runId = database.startRun();
   database.setScope(runId, courses, { kind: 'panopto', limitRecordings: limitRecordings || null });
   const result: PanoptoResult = { runId, status: 'completed', courseIds: courses.map(c => c.id), courses: 0, recordings: 0, errors: [], deferred: 0, discovery: [] };
   let attempts = 0;
-  let ownClient: PanoptoClient | undefined;
   try {
-    const client = options.client ?? (ownClient = new PanoptoClient(options.session, { signal }));
-    await ownClient?.open();
     for (const [index, course] of courses.entries()) {
       throwIfAborted(signal);
       onProgress(`Panopto ${index + 1}/${courses.length} · ${course.course_code} · Finding recordings`);
@@ -111,6 +133,7 @@ export async function syncPanopto(options: SyncOptions) {
         for (const f of folders.values()) {
           try {
             const sessions = await client.folderSessions(f.Id);
+            await verify();
             successfulFolders++;
             for (const row of sessions) ids.add(recordingId(row.Id));
             database.db.prepare(`INSERT INTO recording_folders VALUES(?,?,?,?,?) ON CONFLICT(course_id,id) DO UPDATE SET name=excluded.name,source=excluded.source,checked_at=excluded.checked_at`)
@@ -143,14 +166,16 @@ export async function syncPanopto(options: SyncOptions) {
             if (processed.has(viewerId)) { attempts--; continue; }
             onProgress(`Recording ${attempts} · Checking metadata and captions`);
             const { record } = await client.recording(viewerId);
+            await verify();
             processed.add(viewerId);
-            storeRecording(database, course.id, record); result.recordings++;
+            storeRecording(database, course.id, record, account); result.recordings++;
           } catch (error) { if (error instanceof AuthenticationRequiredError || signal?.aborted) throw error; report(error); }
         }
       } catch (error) {
         if (error instanceof AuthenticationRequiredError || signal?.aborted) { database.finishSection(runId, course.id, 'panopto', 'partial'); throw error; }
         report(error);
       }
+      await verify();
       const status = complete ? 'completed' : 'partial';
       const coverage = result.discovery.find(d => d.courseId === course.id);
       database.finishSection(runId, course.id, coverage?.folderInventoryComplete ? 'panopto' : 'panopto-linked', status); database.courseResult(runId, course.id, status); result.courses++;
@@ -161,5 +186,5 @@ export async function syncPanopto(options: SyncOptions) {
     return result;
   } catch (error) {
     database.finishRun(runId, signal?.aborted ? 'interrupted' : error instanceof AuthenticationRequiredError ? 'authentication-required' : 'failed', result.courses, safeMessage(error)); throw error;
-  } finally { await ownClient?.close(); }
+  }
 }

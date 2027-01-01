@@ -8,7 +8,18 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 ### Fixed
 
+- Block cross-course links through earlier vault paths, including indexed custom folders, even when both courses are selected. Allow compatible grade updates after a failed response was cached by an older version.
+- Keep previous course folders reserved after a code change. Preserve archived content and retry when Blackboard returns an explicit error inside a successful HTTP response.
+- Preserve compatible legacy grade details and reject service errors, conflicting assessment references and incomplete recording responses.
+- Check live course paths before storing changed mappings or downloading files. Block vault links into raw exports and explain how to retry an interrupted export.
+- Check the Blackboard account before refreshes, recovery and recording writes. Each database needs its own empty private download folder on first use. Follow the [upgrade instructions](docs/authentication.md#archive-ownership) for older archives.
+- Recheck the account before using each Blackboard response. Keep unrelated runs intact on combined recording resumes and refuse first-use repair until a database exists.
+- Reject linked generated output and known course path collisions even on scoped exports. Use separate output folders for moved or restored databases.
+- Preserve prior grades when scores or columns are inconsistent, resolved IDs conflict or pagination is incomplete. Keep referenced completed reviews when their current state cannot be verified.
+- Preview and sync skip unexpanded memberships and reject malformed course IDs. Setup records exact course IDs and the current account. Check [legacy profiles and manual codes](docs/usage.md#select-current-courses-explicitly) before using a saved selection.
+- Vault merges preserve original files and archive paths. Refreshes recognise intact notes and generated exports from the same archive. Choose [a new course directory](docs/obsidian.md#repeat-merges-and-upgrades) for edited or unmarked legacy notes. This cannot recover previous losses.
 - Resume checks the exact saved course IDs and stops if a remaining course is unavailable. It can no longer substitute a partial match.
+- Reject partial Blackboard file responses before saving them or replacing a verified download and its validators.
 - Honour owner-enabled squash auto-merge requests after required CI and review gates pass, using the owner credential without weakening protected-ref rules.
 
 - Raise the source minimum and portable build pin to Node 26.15.0. Update older Node 26 installations before running from source.
@@ -29,6 +40,10 @@ Entries describe what changed for users, why it changed, and any limits or upgra
 
 ### Changed
 
+- Speed up offline course reads and multi-course recording summaries by fetching related records together. Exact ID lookups count the whole course and only parse matching records.
+- Offline commands start faster by loading Playwright only when a browser or file request needs it.
+- Speed up attachment checks in large archives by reusing the file status query and avoiding a sort for each file. Each lookup still reads the latest visible data.
+- Recording summaries skip building timestamp links for every caption unless a search is requested.
 - Source installs now run TypeScript directly with `node src/cli.ts`. If you linked `myab`, rerun `npm link` after `npm ci` to update the launcher. Portable commands are unchanged.
 - Guided `myab setup` now asks only for current courses. Existing vault settings are preserved. To configure Obsidian explicitly, pass `--vault PATH` during setup or set `vaultRoot` or `MYAB_VAULT`.
 - Sync and download progress goes to interactive standard error. Redirected output stays plain and `NO_COLOR` disables terminal colours.

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { createInterface, type Interface } from 'node:readline/promises';
 import { atomicWrite, throwIfAborted } from './io.ts';
-import { courseCode, normaliseAvailability } from './api.ts';
+import { courseCode, isCourseId, normaliseAvailability } from './api.ts';
 import { requireVault, expandHome, parseSettings } from './config.ts';
 import { clean } from './terminal.ts';
 import type { Config, Course } from './types.ts';
@@ -9,13 +9,14 @@ import type { CliOptions } from './cli-options.ts';
 
 export type SetupCourse = Course & { term_name?: string | null };
 interface SetupIO {
+  owner?: string;
   ask?: (prompt: string) => Promise<string | undefined>;
   log?: (message: string) => void;
   signal?: AbortSignal;
 }
 export async function setup(config: Pick<Config, 'configPath'>, courses: SetupCourse[],
   options: Pick<CliOptions, 'course' | 'vault' | 'academicStartYear'> = {},
-  { ask, log = console.log, signal }: SetupIO = {}) {
+  { owner, ask, log = console.log, signal }: SetupIO = {}) {
   if (!courses.length) throw new Error('No course memberships were returned. No configuration was changed.');
   if (!options.course && !ask && !process.stdin.isTTY) throw new Error('Interactive setup needs a terminal. Run myab login, then myab setup; or use myab setup --course <exact-ID/code> (repeatable).');
   const before = fs.existsSync(config.configPath) ? fs.readFileSync(config.configPath, 'utf8') : null;
@@ -57,6 +58,9 @@ export async function setup(config: Pick<Config, 'configPath'>, courses: SetupCo
     }
     if (options.academicStartYear !== undefined) settings.academicStartYear = options.academicStartYear;
     const courseIds = [...new Set(selected.map(c => c.id))];
+    if (!courseIds.every(isCourseId)) throw new Error('Invalid course ID. No configuration was changed.');
+    if (owner) settings.currentProfileOwner = owner;
+    settings.profileCodes = { ...settings.profileCodes, current: [] };
     settings.profiles = { ...settings.profiles, current: courseIds };
     throwIfAborted(signal);
     const current = fs.existsSync(config.configPath) ? fs.readFileSync(config.configPath, 'utf8') : null;

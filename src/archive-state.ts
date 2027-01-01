@@ -1,5 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { hasId, normaliseAvailability } from './api.ts';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import { hasId, isCourseId, normaliseAvailability } from './api.ts';
 import { fingerprint, isRecord } from './io.ts';
 import type { Course, FileValidators, Section, SectionRow, SectionStatus } from './types.ts';
 
@@ -146,9 +146,24 @@ export interface Provenance {
   detail_checked_at?: string | null;
 }
 
+export function readSnapshot<T>(db: DatabaseSync, read: () => T): T {
+  if (db.isTransaction) return read();
+  db.exec('BEGIN');
+  try { return read(); }
+  finally { db.exec('ROLLBACK'); }
+}
+
+export function stateProvenance(row: Record<string, unknown> | undefined, syncedAt?: unknown): Provenance {
+  if (!row || row.presence === null) return { presence: 'unknown', last_seen_at: typeof syncedAt === 'string' ? syncedAt : undefined };
+  const { presence, last_seen_at, last_changed_at, last_seen_run } = checkedRow(row,
+    { presence: 'text', last_seen_at: 'text?', last_changed_at: 'text?', last_seen_run: 'number?' });
+  return { presence, last_seen_at, last_changed_at, last_seen_run };
+}
+
 export abstract class ArchiveState {
   abstract readonly db: DatabaseSync;
   declare activeRunId?: number | null;
+  private fileStateStatement?: StatementSync;
 
   observe(dataset: string, courseId: string, recordId: string | undefined, value: unknown, { title = '', unchanged = false }: { title?: string | null; unchanged?: boolean } = {}) {
     if (!this.activeRunId || !recordId) return;
@@ -162,7 +177,22 @@ export abstract class ArchiveState {
       .run(dataset, courseId, recordId, currentHash, 'current', this.activeRunId, now, kind ? now : previous?.last_changed_at || now);
   }
 
+  resumeSelection(runId: number) {
+    const row = this.db.prepare('SELECT status,options_json,scope_json FROM sync_runs WHERE id=?').get(runId);
+    if (!row) throw new Error('Resume run does not exist.');
+    const run = checkedRow(row, { options_json: 'text', scope_json: 'text' });
+    const saved = parseObject(run.options_json);
+    if (saved.kind === 'panopto') throw new Error('Repeat panopto-sync with its course selection; Blackboard resume cannot resume a Panopto run.');
+    const scope: unknown = JSON.parse(run.scope_json);
+    if (!Array.isArray(scope) || !scope.every(isCourseId)) throw new Error('Invalid saved course selection.');
+    if (!scope.length) throw new Error('This run ended before selecting courses; rerun the original explicit selection.');
+    const finished = new Set(this.db.prepare("SELECT course_id FROM course_runs WHERE run_id=? AND status='completed'").all(runId)
+      .map(c => checkedRow(c, { course_id: 'text' }).course_id));
+    return { status: row.status, saved, ids: scope.filter(id => !finished.has(id)) };
+  }
+
   setScope(runId: number, courses: readonly Pick<Course, 'id'>[], options: object = {}) {
+    if (courses.some(course => !isCourseId(course.id))) throw new Error('Invalid course ID in run scope.');
     this.db.prepare('UPDATE sync_runs SET scope_json=?,options_json=? WHERE id=?').run(JSON.stringify(courses.map(c => c.id)), JSON.stringify(options), runId);
   }
 
@@ -214,7 +244,12 @@ export abstract class ArchiveState {
   }
 
   fileState(courseId: string, id: string): Pick<Provenance, 'presence' | 'last_seen_at'> {
-    const row = this.db.prepare("SELECT presence,last_seen_at FROM record_state WHERE course_id=? AND ((dataset='file_candidates' AND record_id=?) OR (dataset='content' AND record_id=?)) ORDER BY CASE dataset WHEN 'file_candidates' THEN 0 ELSE 1 END LIMIT 1").get(courseId, id, id.split(':attachment:')[0]);
+    this.fileStateStatement ??= this.db.prepare(`SELECT presence,last_seen_at FROM record_state
+      WHERE rowid=COALESCE(
+        (SELECT rowid FROM record_state WHERE dataset='file_candidates' AND course_id=? AND record_id=?),
+        (SELECT rowid FROM record_state WHERE dataset='content' AND course_id=? AND record_id=?)
+      )`);
+    const row = this.fileStateStatement.get(courseId, id, courseId, id.split(':attachment:')[0]);
     return row ? checkedRow(row, { presence: 'text', last_seen_at: 'text?' }) : { presence: 'unknown' };
   }
 
@@ -228,8 +263,7 @@ export abstract class ArchiveState {
     const key = recordKey(table, row);
     const state = this.db.prepare('SELECT presence,last_seen_at,last_changed_at,last_seen_run FROM record_state WHERE dataset=? AND course_id=? AND record_id=?').get(table, courseId, key);
     const detail = table === 'content' ? this.getSummary(courseId, key) : null;
-    const provenance = state ? checkedRow(state, { presence: 'text', last_seen_at: 'text?', last_changed_at: 'text?', last_seen_run: 'number?' })
-      : { presence: 'unknown', last_seen_at: typeof row.synced_at === 'string' ? row.synced_at : undefined };
+    const provenance = stateProvenance(state, row.synced_at);
     return { ...provenance, ...(detail ? { detail_status: detail.detail_status, detail_checked_at: detail.detail_checked_at } : {}) };
   }
 
@@ -252,5 +286,8 @@ export abstract class ArchiveState {
       .all(runId).map(row => checkedRow(row, { course_id: 'text?', section: 'text', occurred_at: 'text', error: 'text' }));
   }
 
-  recoverInterruptedRuns() { this.db.prepare("UPDATE sync_runs SET status='interrupted',finished_at=?,error='Previous process ended before completion.' WHERE status='running'").run(new Date().toISOString()); }
+  recoverInterruptedRuns(runId?: number) {
+    this.db.prepare("UPDATE sync_runs SET status='interrupted',finished_at=?,error='Previous process ended before completion.' WHERE status='running' AND (? IS NULL OR id=?)")
+      .run(new Date().toISOString(), runId ?? null, runId ?? null);
+  }
 }
